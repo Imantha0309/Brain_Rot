@@ -138,6 +138,8 @@ body.is-loading:not(.has-loaded) .today-card { --enter-delay: 240ms; }
   }
   .panel--dark { background-image: radial-gradient(220px circle at var(--mx, -200px) var(--my, -200px), rgba(255, 255, 255, .05), transparent 62%); }
   .panel--teal { background-image: radial-gradient(220px circle at var(--mx, -200px) var(--my, -200px), rgba(255, 255, 255, .07), transparent 62%); }
+  #main section[aria-label='Daily timeline'],
+  #main aside[aria-label='Selected activity'] { background-image: none; }
 }
 
 .nav-icon[data-nav-icon='home']:hover .icon,
