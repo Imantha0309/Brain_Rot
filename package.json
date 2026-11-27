@@ -13,6 +13,10 @@
     "check:copy": "node scripts/check-copy.mjs",
     "check:bubbles": "node scripts/check-bubbles.mjs",
     "check:planner": "node scripts/check-planner.mjs",
+    "check:planner-ui": "node scripts/check-planner-ui.mjs",
+    "check:planner-flows": "node scripts/check-planner-flows.mjs",
+    "check:behavior": "node scripts/check-behavior.mjs",
+    "check:motion-sound": "node scripts/check-motion-sound.mjs",
     "check:loading": "node scripts/check-loading-music.mjs"
   },
   "dependencies": {

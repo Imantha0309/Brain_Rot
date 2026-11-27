@@ -144,8 +144,12 @@ check('settings expose the Background section', await page.evaluate(() => [
   '[data-bubble-setting="pop"]', '[data-bubble-setting="pauseFocus"]',
 ].every((selector) => document.querySelector(selector))));
 
-await page.selectOption('#bubble-density', 'many');
-await page.selectOption('#bubble-speed', 'slow');
+async function chooseDropdown(selector, value) {
+  await page.locator(`${selector} .dropdown-button`).click();
+  await page.locator(`${selector} [role="option"][data-value="${value}"]`).click();
+}
+await chooseDropdown('#bubble-density', 'many');
+await chooseDropdown('#bubble-speed', 'slow');
 await page.locator('[data-bubble-setting="pop"]').check();
 check('density and speed apply live', await page.evaluate(() => document.querySelectorAll('.bubbles .bubble:not([data-temporary])').length === 20
   && Number(document.querySelector('.bubbles').style.getPropertyValue('--speed')) === 1.4));

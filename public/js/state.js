@@ -6,6 +6,17 @@ export const STORAGE_WARNING = "Couldn't save. Your browser is blocking storage,
 
 const TRAIN_KINDS = ['memory', 'focus', 'reading', 'learn', 'reflect'];
 
+const defaultPlannerAnswers = () => ({
+  career: 'Software developer',
+  chronotype: 'Right after waking',
+  dayStart: '06:00',
+  dayEnd: '22:00',
+  focusHours: 3,
+  obstacle: '',
+  goals: [],
+  seed: 1,
+});
+
 const defaultSettings = () => ({
   name: null, theme: 'light', taskSound: true, timerSound: true,
   focusMin: 25, shortMin: 5, longMin: 15, timezone: 'local',
@@ -25,6 +36,9 @@ export function createState() {
     stats: null,
     notes: [],
     goals: [],
+    plannerAnswers: defaultPlannerAnswers(),
+    plans: [],
+    override: null,
     train: {},
     month: {},
     focusSessions: [],
@@ -61,6 +75,9 @@ export function loadCache(state) {
     state.focusSessions = Array.isArray(cached.focusSessions) ? cached.focusSessions : [];
     state.day = cached.day?.date === current ? cached.day : emptyDay(current);
     state.goals = cached.goals?.date === current ? cached.goals.items || [] : [];
+    state.plannerAnswers = { ...defaultPlannerAnswers(), ...(cached.plannerAnswers || {}) };
+    state.plans = Array.isArray(cached.plans) ? cached.plans : [];
+    state.override = cached.override?.date === current ? cached.override.blocks : null;
     state.train = cached.train?.date === current ? cached.train.items || {} : {};
     state.stats = cached.stats?.date === current ? cached.stats.data : null;
     state.today = current;
@@ -82,6 +99,9 @@ export function saveCache(state) {
       stats: state.stats ? { date: state.stats.date, data: state.stats } : null,
       notes: state.notes,
       goals: { date: state.today, items: state.goals },
+      plannerAnswers: state.plannerAnswers,
+      plans: state.plans,
+      override: { date: state.today, blocks: state.override },
       train: { date: state.today, items: state.train },
       month: state.month,
       focusSessions: state.focusSessions,
@@ -96,10 +116,15 @@ export function saveCache(state) {
 }
 
 const dedupeKeys = {
-  settings: (op) => 'settings',
-  tick: (op) => `tick:${op.payload.date}:${op.payload.taskId}`,
-  untick: (op) => `tick:${op.payload.date}:${op.payload.taskId}`,
-  train: (op) => `train:${op.payload.date}:${op.payload.kind}`,
+  settings: () => 'settings',
+  tick: (p) => `tick:${p.date}:${p.taskId}`,
+  untick: (p) => `tick:${p.date}:${p.taskId}`,
+  train: (p) => `train:${p.date}:${p.kind}`,
+  planAnswers: () => 'plannerAnswers',
+  planCreate: (p) => `planCreate:${p.clientId}`,
+  planApply: (p) => `planApply:${p.planId}:${p.date}:${p.mode}`,
+  planUndo: (p) => `planUndo:${p.planId}:${p.date}`,
+  dayFit: (p) => `dayFit:${p.date}`,
 };
 
 export function queueWrite(state, type, payload) {
@@ -126,6 +151,11 @@ async function runOp(op) {
     case 'taskUpdate': return api.patch(`/tasks/${p.id}`, p);
     case 'taskDelete': return api.del(`/tasks/${p.id}`);
     case 'taskReset': return api.post('/tasks/reset-default', { date: p.date });
+    case 'planAnswers': return api.put('/planner/answers', p.answers);
+    case 'planCreate': return api.post('/plans', p);
+    case 'planApply': return api.post(`/plans/${p.planId}/apply`, p.body);
+    case 'planUndo': return api.post(`/plans/${p.planId}/undo`, p.body || {});
+    case 'dayFit': return api.put(`/days/${p.date}/override`, { blocks: p.blocks });
     default: return null;
   }
 }
@@ -134,9 +164,15 @@ function remapTempIds(state, from, to) {
   const change = (value) => (value === from ? to : value);
   state.queue = state.queue.map((op) => ({
     ...op,
-    payload: { ...op.payload, taskId: change(op.payload.taskId), id: change(op.payload.id) },
+    payload: {
+      ...op.payload,
+      taskId: change(op.payload.taskId),
+      id: change(op.payload.id),
+      planId: change(op.payload.planId),
+    },
   }));
   state.day.tasks = state.day.tasks.map((row) => ({ ...row, task_id: change(row.task_id) }));
+  state.plans = state.plans.map((plan) => (plan.id === from ? { ...plan, id: to } : plan));
 }
 
 export async function replayQueue(state) {
@@ -152,6 +188,9 @@ export async function replayQueue(state) {
         remapTempIds(state, op.payload.tempId, result.id);
         state.tasks = state.tasks.map((task) => (task.id === op.payload.tempId ? { ...task, id: result.id } : task));
       }
+      if (op.type === 'planCreate' && result?.id && op.payload.tempId) {
+        remapTempIds(state, op.payload.tempId, result.id);
+      }
       if (Array.isArray(result?.badges)) badges.push(...result.badges);
     } catch (error) {
       const retryable = !error.status || error.status === 429 || error.status >= 500;
@@ -166,7 +205,7 @@ export async function replayQueue(state) {
 
 async function fetchAll(state) {
   const trainResults = await Promise.all(TRAIN_KINDS.map((kind) => api.get(`/train/${state.today}/${kind}`)));
-  const [settings, tasks, day, stats, notes, goals, backup] = await Promise.all([
+  const [settings, tasks, day, stats, notes, goals, backup, answers, plans, override] = await Promise.all([
     api.get('/settings'),
     api.get('/tasks'),
     api.get(`/days/${state.today}`),
@@ -174,6 +213,9 @@ async function fetchAll(state) {
     api.get('/notes'),
     api.get(`/goals?date=${state.today}`),
     api.get('/export'),
+    api.get('/planner/answers'),
+    api.get('/plans'),
+    api.get(`/days/${state.today}/override`),
   ]);
 
   state.settings = settings;
@@ -182,6 +224,9 @@ async function fetchAll(state) {
   state.stats = stats;
   state.notes = notes;
   state.goals = goals;
+  state.plannerAnswers = { ...defaultPlannerAnswers(), ...(answers || {}) };
+  state.plans = Array.isArray(plans) ? plans : [];
+  state.override = override || null;
   state.train = Object.fromEntries(TRAIN_KINDS.map((kind, index) => [kind, trainResults[index]]));
   state.focusSessions = Array.isArray(backup.focusSessions) ? backup.focusSessions : [];
   state.today = localDate();

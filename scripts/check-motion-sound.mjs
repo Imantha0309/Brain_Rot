@@ -204,6 +204,10 @@ for (const width of [1440, 1024, 768, 390]) {
 }
 
 const readSoundState = (target) => target.evaluate(async () => (await import('/js/sound-manager.js')).getState());
+async function chooseDropdown(target, selector, value) {
+  await target.locator(`${selector} .dropdown-button`).click();
+  await target.locator(`${selector} [role="option"][data-value="${value}"]`).click();
+}
 
 await page.setViewportSize({ width: 1440, height: 900 });
 await page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
@@ -215,10 +219,10 @@ check('mixer explains that nothing is downloaded',
   (await page.locator('.mixer-note').textContent()).includes('generated in your browser'));
 check('mixer has a polite live region', await page.locator('#soundscape-mixer [aria-live="polite"]').count() === 1);
 check('mixer exposes fade and sleep ranges', await page.evaluate(() => {
-  const fade = document.querySelector('[data-setting="fade"]');
-  const sleep = document.querySelector('[data-setting="sleep"]');
-  return [...fade.options].map((option) => option.value).join() === '1,2,3'
-    && [...sleep.options].map((option) => option.value).join() === '0,15,30,60';
+  const values = (selector) => JSON.parse(document.querySelector(selector).getAttribute('options'))
+    .map((option) => option.value).join();
+  return values('[data-setting="fade"]') === '1,2,3'
+    && values('[data-setting="sleep"]') === '0,15,30,60';
 }));
 check('soft is the default theme', (await readSoundState(page)).theme === 'soft');
 await page.locator('[data-theme="crisp"]').click();
@@ -274,10 +278,10 @@ await page.evaluate(() => document.querySelector('.mixer-hint').dispatchEvent(
   new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
 check('Space resumes a default scene', (await readSoundState(page)).layers[0]?.id === 'brown');
 
-await page.locator('[data-setting="sleep"]').selectOption('30');
+await chooseDropdown(page, '[data-setting="sleep"]', '30');
 check('sleep timer is stored', (await readSoundState(page)).sleepMinutes === 30
   && await page.evaluate(() => localStorage.getItem('brain-upgrade:ambient-sleep')) === '30');
-await page.locator('[data-setting="sleep"]').selectOption('0');
+await chooseDropdown(page, '[data-setting="sleep"]', '0');
 
 await page.locator('[data-setting="focusAuto"]').check();
 await page.evaluate(() => window.dispatchEvent(new CustomEvent('brainupgrade:focus', {
@@ -302,7 +306,15 @@ const persisted = await readSoundState(page);
 check('round 3 settings survive refresh', persisted.theme === 'crisp' && persisted.pauseHidden === true);
 
 await page.goto(`${base}/#/timetable`, { waitUntil: 'networkidle' });
-await page.evaluate(async () => { (await import('/js/sound-manager.js')).setLayers([]); });
+await page.evaluate(async () => {
+  (await import('/js/sound-manager.js')).setLayers([]);
+  const api = await import('/js/api.js');
+  const date = new Date().toISOString().slice(0, 10);
+  await api.post('/tasks/reset-default', { date });
+  const tasks = await api.get('/tasks');
+  await api.put(`/days/${date}/override`, { blocks: tasks });
+});
+await page.reload({ waitUntil: 'networkidle' });
 const studyId = await page.evaluate(async () => {
   const tasks = await (await import('/js/api.js')).get('/tasks');
   return tasks.find((task) => String(task.category).toLowerCase().includes('study'))?.id;
@@ -338,7 +350,7 @@ await sleepSession.page.evaluate(() => window.dispatchEvent(new PointerEvent('po
 await sleepSession.page.locator('.sidebar .nav-sound').focus();
 await sleepSession.page.keyboard.press('ArrowDown');
 await sleepSession.page.locator('[data-scene="rain"]').click();
-await sleepSession.page.locator('[data-setting="sleep"]').selectOption('15');
+await chooseDropdown(sleepSession.page, '[data-setting="sleep"]', '15');
 const beforeSleep = await readSoundState(sleepSession.page);
 await sleepSession.page.clock.fastForward(15 * 60 * 1000 + 1000);
 await sleepSession.page.evaluate(() => Promise.resolve());

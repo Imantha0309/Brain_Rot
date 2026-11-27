@@ -5,7 +5,7 @@ import {
 } from './state.js';
 import {
   escapeHtml, dateLabel, durationLabel, timeLabel,
-  greeting, progressOf, levelFor, uid,
+  greeting, progressOf, levelFor, uid, reducedMotion,
 } from './util.js';
 import { ART, taskArt, heroArt } from './illustrations.js';
 import { icon, taskIcon } from './icons.js';
@@ -26,6 +26,21 @@ import {
   initBackgroundMusic, getBackgroundMusicState, setBackgroundMusicEnabled,
 } from './background-music.js';
 import { startLoading, finishLoading } from './loading.js';
+import { dropdownMarkup, timeOptions } from './dropdown.js';
+import {
+  buildPlan as buildLocalPlan,
+  CHRONOTYPES,
+  FOCUS_HOURS,
+  GOALS,
+  OBSTACLES,
+  clockFromOffset,
+  dayLength,
+  sleepMinutes,
+  toMinutes as plannerToMinutes,
+  validateDayWindow,
+} from '/src/planner/engine.js';
+import { TASK_LIBRARY } from '/src/data/taskLibrary.js';
+import { CAREER_ANSWERS, careerProfileFor } from '/src/data/careerProfiles.js';
 
 const state = createState();
 const el = {
@@ -58,6 +73,38 @@ let removingTaskId = null;
 let calendarSlideDir = '';
 let longPressTimer = null;
 let longPressOpened = false;
+let plannerSeen = false;
+let plannerOverlay = null;
+let libraryOverlay = null;
+let generateFab = null;
+const planner = {
+  view: 'none',
+  step: 0,
+  draft: null,
+  plan: null,
+  mode: 'full',
+  keepTicks: false,
+  history: [],
+  historyIndex: -1,
+  swapIndex: -1,
+  conflict: null,
+  error: '',
+  warning: '',
+  tickCount: 0,
+  keepTicks: false,
+  lastApply: null,
+};
+const library = {
+  query: '',
+  category: 'All',
+  energy: 'all',
+  sort: 'time',
+  time: '06:00',
+  times: {},
+  pending: null,
+};
+try { plannerSeen = localStorage.getItem('brain-upgrade:plan-seen') === '1'; } catch { plannerSeen = false; }
+const PLANNER_UNDO_KEY = 'brain-upgrade:plan-undo';
 
 function currentRoute() {
   const raw = location.hash.replace(/^#/, '') || '/home';
@@ -65,18 +112,32 @@ function currentRoute() {
   return { path, params: new URLSearchParams(query) };
 }
 
-function toast(message, kind = '') {
+function toast(message, kind = '', options = {}) {
+  const { duration = 4200, actions = [] } = options && typeof options === 'object' ? options : {};
   const item = document.createElement('div');
-  item.className = `toast ${kind}`.trim();
-  item.textContent = message;
+  item.className = `toast ${kind} ${actions.length ? 'undo-toast' : ''}`.trim();
+  item.append(document.createTextNode(message));
   el.toast.append(item);
   while (el.toast.children.length > 3) el.toast.firstElementChild.remove();
   requestAnimationFrame(() => item.classList.add('show'));
   sound.play(kind === 'error' ? 'error' : 'toast');
+  actions.forEach(({ label, onClick }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try { await onClick(); } finally {
+        item.classList.remove('show');
+        setTimeout(() => item.remove(), 220);
+      }
+    });
+    item.append(button);
+  });
   setTimeout(() => {
     item.classList.remove('show');
     setTimeout(() => item.remove(), 220);
-  }, 4200);
+  }, duration);
 }
 
 function announceBadges(badges = []) {
@@ -206,8 +267,8 @@ function syncSoundUi() {
   });
   const soundInput = el.main.querySelector('[name="soundEnabled"]');
   if (soundInput && document.activeElement !== soundInput) soundInput.checked = current.enabled;
-  const themeSelect = el.main.querySelector('#sound-theme');
-  if (themeSelect && document.activeElement !== themeSelect) themeSelect.value = current.theme;
+  const themeDropdown = el.main.querySelector('#sound-theme');
+  if (themeDropdown && document.activeElement !== themeDropdown) themeDropdown.value = current.theme;
   const sfxInput = el.main.querySelector('[name="sfxEnabled"]');
   const ambientInput = el.main.querySelector('[name="ambientEnabled"]');
   const volumeInput = el.main.querySelector('#sound-volume');
@@ -334,12 +395,257 @@ function toMinutes(time) {
 
 function nextTask() {
   const now = new Date().getHours() * 60 + new Date().getMinutes();
-  const sorted = [...state.tasks].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const sorted = [...visibleTasks()].sort((a, b) => a.startTime.localeCompare(b.startTime));
   return sorted.find((task) => toMinutes(task.startTime) > now) || sorted[0] || null;
 }
 
 function isDone(id) {
   return state.day.tasks.some((row) => String(row.task_id) === String(id));
+}
+
+function visibleTasks() {
+  return state.override || state.tasks;
+}
+
+function taskKey(title, startTime) {
+  return `${String(title || '').trim().toLowerCase()}|${String(startTime || '').slice(0, 5)}`;
+}
+
+function offsetOf(time, start) {
+  return ((plannerToMinutes(time) - plannerToMinutes(start)) % 1440 + 1440) % 1440;
+}
+
+function normalizeAnswers(raw = {}) {
+  const career = CAREER_ANSWERS.includes(raw.career) ? raw.career : CAREER_ANSWERS[0];
+  const chronotype = CHRONOTYPES.includes(raw.chronotype) ? raw.chronotype : CHRONOTYPES[0];
+  const obstacle = raw.obstacle === '' || OBSTACLES.includes(raw.obstacle) ? raw.obstacle : '';
+  const focusHours = FOCUS_HOURS.includes(Number(raw.focusHours)) ? Number(raw.focusHours) : 3;
+  const goals = Array.isArray(raw.goals) ? raw.goals.filter((goal) => GOALS.includes(goal)).slice(0, 2) : [];
+  const seed = Number.isFinite(Number(raw.seed)) && Number(raw.seed) > 0
+    ? Math.floor(Number(raw.seed))
+    : 1;
+  return {
+    career,
+    chronotype,
+    dayStart: /^\d{2}:\d{2}$/.test(raw.dayStart || '') ? raw.dayStart : '06:00',
+    dayEnd: /^\d{2}:\d{2}$/.test(raw.dayEnd || '') ? raw.dayEnd : '22:00',
+    focusHours,
+    obstacle,
+    goals,
+    seed,
+  };
+}
+
+function nextSeed() {
+  const raw = Number(Date.now() % 2147483646) + 1;
+  return Math.max(1, raw);
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value ?? null));
+}
+
+function withCoachNote(plan, answers = plan?.answers) {
+  if (!plan) return plan;
+  return { ...plan, coachNote: careerProfileFor(answers?.career).note };
+}
+
+function variationLabel(plan) {
+  const seed = Number(plan?.answers?.seed || 1);
+  return `Variation ${(seed % 8) + 1} of 8`;
+}
+
+function buildPlanFor(rawAnswers, seed = nextSeed()) {
+  const answers = normalizeAnswers({ ...(rawAnswers || {}), seed });
+  const built = buildLocalPlan(answers, TASK_LIBRARY);
+  return withCoachNote({
+    id: -Math.floor(Date.now() % 100000000),
+    clientId: uid('plan'),
+    date: state.today,
+    answers,
+    blocks: built.blocks,
+    reasons: built.reasons,
+    warnings: built.warnings,
+    createdAt: new Date().toISOString(),
+  }, answers);
+}
+
+function markPlannerSeen() {
+  plannerSeen = true;
+  try { localStorage.setItem('brain-upgrade:plan-seen', '1'); } catch { /* local store is optional */ }
+}
+
+async function savePlannerAnswers(answers) {
+  state.plannerAnswers = normalizeAnswers(answers);
+  saveCache(state);
+  if (!validateDayWindow(state.plannerAnswers.dayStart, state.plannerAnswers.dayEnd).ok) return;
+  if (state.online && api.isOnline()) {
+    try {
+      await api.put('/planner/answers', state.plannerAnswers);
+      return;
+    } catch (error) {
+      if (retryable(error)) queueWrite(state, 'planAnswers', { answers: state.plannerAnswers });
+      return;
+    }
+  }
+  queueWrite(state, 'planAnswers', { answers: state.plannerAnswers });
+}
+
+async function persistPlan(plan) {
+  if (!validateDayWindow(plan.answers.dayStart, plan.answers.dayEnd).ok) return;
+  const payload = { ...plan.answers, date: plan.date, clientId: plan.clientId };
+  if (!state.online || !api.isOnline()) {
+    queueWrite(state, 'planCreate', { ...payload, tempId: plan.id });
+    return;
+  }
+  try {
+    const saved = await api.post('/plans', payload);
+    const oldId = plan.id;
+    plan.id = saved.id;
+    planner.history.forEach((item) => { if (item.id === oldId) item.id = saved.id; });
+    state.plans = [withCoachNote(saved), ...state.plans.filter((item) => item.id !== saved.id)].slice(0, 10);
+    saveCache(state);
+  } catch (error) {
+    if (retryable(error)) queueWrite(state, 'planCreate', { ...payload, tempId: plan.id });
+  }
+}
+
+function pushPlanHistory(plan) {
+  planner.history = [plan, ...planner.history.filter((item) => String(item.id) !== String(plan.id))].slice(0, 5);
+  planner.historyIndex = 0;
+}
+
+function loadPlanHistory() {
+  if (planner.history.length) return;
+  planner.history = state.plans.slice(0, 5).map((plan) => withCoachNote(plan));
+  planner.historyIndex = planner.history.length ? 0 : -1;
+}
+
+function blockToTask(block, index, prefix, id = null) {
+  return {
+    id,
+    clientId: `${prefix}-${index + 1}`,
+    title: String(block.title || '').slice(0, 120),
+    startTime: block.startTime,
+    endTime: block.endTime,
+    durationMin: Math.max(1, Math.round(block.durationMin)),
+    category: block.category || 'Rest',
+    art: block.art || 'personal-rest',
+    description: block.description || block.why || '',
+    details: [block.why, block.where].filter(Boolean).slice(0, 5),
+    position: index + 1,
+  };
+}
+
+function fillPlanBlocks(plan, base) {
+  const answers = plan.answers;
+  const startMin = plannerToMinutes(answers.dayStart);
+  const length = dayLength(answers.dayStart, answers.dayEnd);
+  const usableEnd = Math.max(480, length - 60);
+  const busy = base.filter((task) => !/sleep/i.test(task.title || '')).map((task) => {
+    const start = offsetOf(task.startTime, answers.dayStart);
+    return { start, end: Math.min(length, start + Number(task.durationMin || 0)) };
+  }).filter((range) => range.end > range.start).sort((a, b) => a.start - b.start);
+  const merged = [];
+  busy.forEach((range) => {
+    const last = merged.at(-1);
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  });
+  const gaps = [];
+  let cursor = 0;
+  merged.forEach((range) => {
+    if (range.start - cursor >= 15) gaps.push({ start: cursor, end: range.start });
+    cursor = Math.max(cursor, range.end);
+  });
+  if (usableEnd - cursor >= 15) gaps.push({ start: cursor, end: usableEnd });
+
+  const existing = new Set(base.map((task) => taskKey(task.title, task.startTime)));
+  const candidates = (plan.blocks || [])
+    .filter((block) => !['sleep', 'close'].includes(block.kind) && !block.essential)
+    .filter((block) => !existing.has(taskKey(block.title, block.startTime)))
+    .sort((a, b) => b.durationMin - a.durationMin);
+  const used = new Set();
+  const added = [];
+  gaps.forEach((gap) => {
+    const fit = candidates.find((block, order) => !used.has(`${block.title}:${order}`)
+      && block.durationMin <= gap.end - gap.start
+      && !(block.category === 'Health' && block.energy === 'high' && gap.start + block.durationMin > length - 180));
+    if (!fit) return;
+    used.add(`${fit.title}:${candidates.indexOf(fit)}`);
+    added.push({
+      ...fit,
+      offset: gap.start,
+      startTime: clockFromOffset(gap.start, startMin),
+      endTime: clockFromOffset(gap.start + fit.durationMin, startMin),
+      reason: `At ${clockFromOffset(gap.start, startMin)}, there was a free slot, so ${fit.title.toLowerCase()} fits without moving anything.`,
+    });
+  });
+  return added.sort((a, b) => a.offset - b.offset);
+}
+
+async function fitDay(start, end) {
+  const base = visibleTasks();
+  const oldStart = state.plannerAnswers.dayStart || '06:00';
+  const startMin = plannerToMinutes(start);
+  const length = dayLength(start, end);
+  const ordered = [...base].sort((a, b) => offsetOf(a.startTime, oldStart) - offsetOf(b.startTime, oldStart));
+  const sleep = ordered.find((task) => /sleep/i.test(task.title || ''));
+  const blocks = [];
+  const trimmed = [];
+  let cursor = 0;
+  ordered.forEach((task) => {
+    if (/sleep/i.test(task.title || '')) return;
+    const minutes = Math.max(1, Number(task.durationMin) || 0);
+    if (cursor + minutes > length - 60) {
+      trimmed.push(task.title);
+      return;
+    }
+    const block = {
+      ...clone(task),
+      offset: cursor,
+      startTime: clockFromOffset(cursor, startMin),
+      endTime: clockFromOffset(cursor + minutes, startMin),
+      durationMin: minutes,
+      position: blocks.length + 1,
+      id: task.id < 0 || state.override ? task.id : -(9900000 + blocks.length + 1),
+    };
+    blocks.push(block);
+    cursor += minutes;
+  });
+  if (sleep) {
+    blocks.push({
+      ...clone(sleep),
+      offset: length,
+      startTime: end,
+      durationMin: Math.max(60, sleepMinutes(start, end)),
+      position: blocks.length + 1,
+      id: state.override ? sleep.id : -(9900000 + blocks.length + 1),
+    });
+  }
+  state.override = blocks;
+  saveCache(state);
+  if (state.online && api.isOnline()) {
+    try {
+      await api.put(`/days/${state.today}/override`, { blocks });
+    } catch {
+      queueWrite(state, 'dayFit', { date: state.today, blocks });
+    }
+  } else {
+    queueWrite(state, 'dayFit', { date: state.today, blocks });
+  }
+  await refreshToday();
+  render();
+  if (trimmed.length) toast(`I trimmed ${trimmed[0].toLowerCase()} to fit your day.`);
+}
+
+function hasWindowConflict(start, end) {
+  const length = dayLength(start, end);
+  return visibleTasks().some((task) => {
+    if (/sleep/i.test(task.title || '')) return false;
+    const offset = offsetOf(task.startTime, start);
+    return offset < 0 || offset + Number(task.durationMin || 0) > length;
+  });
 }
 
 function updateClock() {
@@ -366,7 +672,7 @@ function renderHome() {
   const celebrating = celebrateProgress;
   celebrateProgress = false;
   const now = new Date().getHours() * 60 + new Date().getMinutes();
-  const active = state.tasks.find((task) => toMinutes(task.startTime) <= now && toMinutes(task.startTime) + task.durationMin > now);
+  const active = visibleTasks().find((task) => toMinutes(task.startTime) <= now && toMinutes(task.startTime) + task.durationMin > now);
   const isNow = Boolean(upcoming && active && String(upcoming.id) === String(active.id));
 
   el.main.innerHTML = `
@@ -406,7 +712,10 @@ function renderHome() {
           <div class="today-count"><b class="count-value" data-count="${state.day.completed}">0</b><span>/${state.day.total}</span> done</div>
           <p class="today-next">Next: ${escapeHtml(upcoming?.title || 'nothing')}, ${upcoming ? timeLabel(upcoming.startTime) : '—'}</p>
         </div>
-        <button class="pill pill--accent" type="button" data-action="open-plan">${icon('arrow-right', 20)} Open plan</button>
+        <div class="today-actions">
+          <button class="pill pill--accent" type="button" data-action="generate-tasks">${icon('wand', 20)} Build my day</button>
+          <button class="pill" type="button" data-action="open-plan">${icon('arrow-right', 20)} Open plan</button>
+        </div>
       </section>
     </div>`;
 
@@ -415,7 +724,7 @@ function renderHome() {
 
 function taskForm(task, mode) {
   const value = (key) => escapeHtml(task?.[key] ?? '');
-  const artOptions = Object.keys(ART).map((key) => `<option value="${key}" ${task?.art === key ? 'selected' : ''}>${key.replaceAll('-', ' ')}</option>`).join('');
+  const artOptions = Object.keys(ART).map((key) => ({ value: key, label: key.replaceAll('-', ' ') }));
   return `
     <form class="inline-form" id="${mode}-form">
       <div class="field"><label for="${mode}-title">Title</label><input id="${mode}-title" name="title" required maxlength="120" value="${value('title')}"></div>
@@ -425,7 +734,7 @@ function taskForm(task, mode) {
       </div>
       <div class="row">
         <div class="field"><label for="${mode}-category">Category</label><input id="${mode}-category" name="category" required maxlength="60" value="${value('category') || 'Study'}"></div>
-        <div class="field"><label for="${mode}-art">Art</label><select id="${mode}-art" name="art">${artOptions}</select></div>
+        <div class="field"><label for="${mode}-art">Art</label>${dropdownMarkup({ id: `${mode}-art`, name: 'art', value: task?.art || 'personal-rest', options: artOptions, label: 'Art' })}</div>
       </div>
       <div class="field"><label for="${mode}-description">Description</label><textarea id="${mode}-description" name="description" rows="2" maxlength="600">${value('description')}</textarea></div>
       <div class="field"><label for="${mode}-details">Tips, one per line</label><textarea id="${mode}-details" name="details" rows="2">${escapeHtml((task?.details || []).join('\n'))}</textarea></div>
@@ -437,7 +746,7 @@ function renderTimetable(params) {
   const flashedTaskId = flashTickId;
   flashTickId = null;
   if (params.has('task')) state.selectedTaskId = params.get('task');
-  const tasks = [...state.tasks].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const tasks = [...visibleTasks()].sort((a, b) => a.startTime.localeCompare(b.startTime));
   if (!tasks.some((task) => String(task.id) === String(state.selectedTaskId))) {
     state.selectedTaskId = tasks[0]?.id ?? null;
   }
@@ -459,13 +768,14 @@ function renderTimetable(params) {
             <h2 class="section-title">All blocks</h2>
           </div>
           <div class="head-actions">
-            <button class="pill pill--accent" type="button" data-action="task-add">${icon('plus', 20)} Add block</button>
+            <button class="pill pill--accent" type="button" data-action="generate-tasks">${icon('wand', 20)} Generate tasks</button>
+            <button class="pill" type="button" data-action="task-add">${icon('plus', 20)} Add block</button>
             <button class="pill" type="button" data-action="task-reset">${icon('rotate-ccw', 20)} ${resetAsk ? 'Yes, reset' : 'Reset default'}</button>
             ${resetAsk ? '<button class="pill pill--small" type="button" data-action="reset-cancel">Cancel</button>' : ''}
           </div>
         </div>
         <div class="timeline">
-          ${tasks.map((task) => `
+          ${tasks.map((task, index) => `
             <div class="timeline-row ${String(task.id) === String(state.selectedTaskId) ? 'selected' : ''} ${String(current?.id) === String(task.id) ? 'now' : ''} ${isDone(task.id) ? 'done' : ''} ${String(removingTaskId) === String(task.id) ? 'is-removing' : ''}"
               role="button" tabindex="0" data-action="task-select" data-task-id="${task.id}">
               <button class="tick ${String(task.id) === String(flashedTaskId) ? 'just-toggled' : ''}" type="button" data-action="tick" data-task-id="${task.id}" aria-pressed="${isDone(task.id)}" aria-label="Mark ${escapeHtml(task.title)} as done">
@@ -474,7 +784,7 @@ function renderTimetable(params) {
               <span class="list-icon">${taskIcon(task.art)}</span>
               <span class="timeline-title">${escapeHtml(task.title)}</span>
               <span>${String(current?.id) === String(task.id) ? '<span class="now-tag">Now</span>' : `<span class="timeline-time">${timeLabel(task.startTime)}</span>`}</span>
-            </div>`).join('') || `<div class="empty-state"><div class="empty-illustration is-scribbling" aria-hidden="true">${icon('pencil', 26)}</div><p class="muted">No blocks yet. Add one.</p></div>`}
+            </div>`).join('') || `<div class="empty-state empty-plan"><div class="empty-illustration is-scribbling" aria-hidden="true">${icon('wand', 30)}</div><p class="muted">Nothing planned. Answer five questions and get a day.</p><button class="pill pill--accent pill--large" type="button" data-action="generate-tasks">${icon('wand', 20)} Generate tasks</button></div>`}
         </div>
         ${addingTask ? `<div class="row-reveal"><div>${taskForm(null, 'add')}</div></div>` : ''}
       </section>
@@ -610,12 +920,8 @@ function renderSettings() {
       <section class="panel">
         <form class="settings-form" id="settings-form">
           <div class="field"><label for="setting-name">Name</label><input id="setting-name" name="name" maxlength="60" required value="${escapeHtml(s.name || '')}"></div>
-          <div class="field"><label for="setting-theme">Theme</label><select id="setting-theme" name="theme"><option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark</option></select></div>
-          <div class="field"><label for="sound-theme">Sound theme</label><select id="sound-theme" name="soundTheme">
-            <option value="soft" ${audio.theme === 'soft' ? 'selected' : ''}>Soft</option>
-            <option value="crisp" ${audio.theme === 'crisp' ? 'selected' : ''}>Crisp</option>
-            <option value="off" ${audio.theme === 'off' ? 'selected' : ''}>Off</option>
-          </select></div>
+          <div class="field"><label for="setting-theme">Theme</label>${dropdownMarkup({ id: 'setting-theme', name: 'theme', value: s.theme, options: [{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }], label: 'Theme' })}</div>
+          <div class="field"><label for="sound-theme">Sound theme</label>${dropdownMarkup({ id: 'sound-theme', name: 'soundTheme', value: audio.theme, options: [{ value: 'soft', label: 'Soft' }, { value: 'crisp', label: 'Crisp' }, { value: 'off', label: 'Off' }], label: 'Sound theme' })}</div>
           <label class="switch-row"><span>Interface sound</span><input type="checkbox" name="soundEnabled" aria-label="Interface sound" ${audio.enabled ? 'checked' : ''}></label>
           <div class="field sound-field"><label for="sound-volume">Effects volume <output id="sound-volume-value">${audio.volume}%</output></label><input id="sound-volume" type="range" min="0" max="100" value="${audio.volume}" aria-label="Effects volume"></div>
           <div class="field sound-field"><label for="ambient-volume">Ambient volume <output id="ambient-volume-value">${audio.ambientVolume}%</output></label><input id="ambient-volume" type="range" min="0" max="100" value="${audio.ambientVolume}" aria-label="Ambient volume"></div>
@@ -635,16 +941,8 @@ function renderSettings() {
         <h2 class="section-title" id="background-heading">Quiet underlay.</h2>
         <label class="switch-row"><span>Background music</span><input type="checkbox" data-music-setting="enabled" aria-label="Background music" ${music.enabled ? 'checked' : ''}></label>
         <label class="switch-row"><span>Bubbles</span><input type="checkbox" data-bubble-setting="enabled" aria-label="Bubbles" ${bubbleSettings.enabled ? 'checked' : ''}></label>
-        <div class="field"><label for="bubble-density">Density</label><select id="bubble-density" data-bubble-setting="density">
-          <option value="few" ${bubbleSettings.density === 'few' ? 'selected' : ''}>Few</option>
-          <option value="normal" ${bubbleSettings.density === 'normal' ? 'selected' : ''}>Normal</option>
-          <option value="many" ${bubbleSettings.density === 'many' ? 'selected' : ''}>Many</option>
-        </select></div>
-        <div class="field"><label for="bubble-speed">Speed</label><select id="bubble-speed" data-bubble-setting="speed">
-          <option value="slow" ${bubbleSettings.speed === 'slow' ? 'selected' : ''}>Slow</option>
-          <option value="calm" ${bubbleSettings.speed === 'calm' ? 'selected' : ''}>Calm</option>
-          <option value="normal" ${bubbleSettings.speed === 'normal' ? 'selected' : ''}>Normal</option>
-        </select></div>
+        <div class="field"><label for="bubble-density">Density</label>${dropdownMarkup({ id: 'bubble-density', value: bubbleSettings.density, options: [{ value: 'few', label: 'Few' }, { value: 'normal', label: 'Normal' }, { value: 'many', label: 'Many' }], label: 'Bubble density', data: { 'bubble-setting': 'density' } })}</div>
+        <div class="field"><label for="bubble-speed">Speed</label>${dropdownMarkup({ id: 'bubble-speed', value: bubbleSettings.speed, options: [{ value: 'slow', label: 'Slow' }, { value: 'calm', label: 'Calm' }, { value: 'normal', label: 'Normal' }], label: 'Bubble speed', data: { 'bubble-setting': 'speed' } })}</div>
         <label class="switch-row"><span>Pop bubbles</span><input type="checkbox" data-bubble-setting="pop" aria-label="Pop bubbles" ${bubbleSettings.pop ? 'checked' : ''}></label>
         <label class="switch-row"><span>Pause while focusing</span><input type="checkbox" data-bubble-setting="pauseFocus" aria-label="Pause bubbles while focusing" ${bubbleSettings.pauseFocus ? 'checked' : ''}></label>
       </section>
@@ -786,6 +1084,903 @@ function showNameGate() {
   });
 }
 
+function plannerFoot() {
+  return '<p class="planner-foot">Built from rules and a sleep-science checklist, not an AI model. It runs on your device.</p>';
+}
+
+function plannerHead(title, note) {
+  return `
+    <div class="planner-head">
+      <div><p class="eyebrow planner-eyebrow">Plan builder</p><h2>${escapeHtml(title)}</h2><p>${escapeHtml(note)}</p></div>
+      <button class="link-button planner-close" type="button" data-plan-action="close" aria-label="Close plan builder">${icon('x', 22)}</button>
+    </div>`;
+}
+
+function ensurePlannerOverlay() {
+  if (plannerOverlay) return plannerOverlay;
+  plannerOverlay = document.createElement('div');
+  plannerOverlay.className = 'planner-overlay';
+  plannerOverlay.id = 'planner-overlay';
+  plannerOverlay.hidden = true;
+  plannerOverlay.setAttribute('role', 'dialog');
+  plannerOverlay.setAttribute('aria-modal', 'true');
+  plannerOverlay.setAttribute('aria-label', 'Plan builder');
+  document.body.append(plannerOverlay);
+  plannerOverlay.addEventListener('click', handlePlannerClick);
+  plannerOverlay.addEventListener('change', handlePlannerChange);
+  return plannerOverlay;
+}
+
+function syncGenerateFab() {
+  if (!generateFab) return;
+  const dialogOpen = Boolean(
+    (plannerOverlay && !plannerOverlay.hidden)
+    || (libraryOverlay && !libraryOverlay.hidden)
+    || isSoundMixerOpen()
+    || !el.gate.hidden,
+  );
+  generateFab.hidden = currentRoute().path !== '/timetable' || dialogOpen;
+}
+
+function showPlannerOverlay(markup, label = 'Plan builder') {
+  const overlay = ensurePlannerOverlay();
+  overlay.innerHTML = markup;
+  overlay.setAttribute('aria-label', label);
+  overlay.hidden = false;
+  syncGenerateFab();
+  sound.play('modal-open');
+  requestAnimationFrame(() => overlay.querySelector('button, input, dropdown-menu')?.focus?.());
+}
+
+function closePlannerOverlay() {
+  if (!plannerOverlay || plannerOverlay.hidden) return;
+  plannerOverlay.hidden = true;
+  plannerOverlay.innerHTML = '';
+  plannerOverlay.setAttribute('aria-expanded', 'false');
+  sound.play('modal-close');
+  syncGenerateFab();
+}
+
+function openGenerateMenu() {
+  markPlannerSeen();
+  loadPlanHistory();
+  planner.view = 'menu';
+  planner.error = '';
+  const answers = normalizeAnswers(state.plannerAnswers);
+  showPlannerOverlay(`
+    <div class="quick-card">
+      ${plannerHead('Make a day', 'Saved answers are ready. Pick what you need.')}
+      <div class="quick-list">
+        <button type="button" data-plan-action="generate-again">${icon('wand', 20)}<span><strong>Generate again</strong><small>New variation, same answers</small></span></button>
+        <button type="button" data-plan-action="change-answers">${icon('pencil', 20)}<span><strong>Change my answers</strong><small>Start the five questions</small></span></button>
+        <button type="button" data-plan-action="today-only">${icon('calendar', 20)}<span><strong>Add tasks to today only</strong><small>Your saved task list stays as it is</small></span></button>
+        <button type="button" data-plan-action="pick-library">${icon('list', 20)}<span><strong>Pick from library</strong><small>Choose from all 50 blocks</small></span></button>
+      </div>
+      <p class="mode-note">Last used: ${escapeHtml(answers.career)} · ${escapeHtml(answers.dayStart)} to ${escapeHtml(answers.dayEnd)}.</p>
+      ${plannerFoot()}
+    </div>`, 'Plan options');
+}
+
+function wizardQuestion() {
+  const step = planner.step;
+  if (step === 0) {
+    return {
+      title: 'What are you mainly working on?',
+      note: 'I choose the hard blocks around this.',
+      grid: CAREER_ANSWERS.map((value) => `<button class="choice-pill" type="button" data-plan-action="choice" data-plan-key="career" data-plan-value="${escapeHtml(value)}" aria-pressed="${planner.draft.career === value}">${escapeHtml(value)}${planner.draft.career === value ? icon('check', 18) : ''}</button>`).join(''),
+    };
+  }
+  if (step === 1) {
+    return {
+      title: 'When do you think best?',
+      note: 'The first hard work goes in that window.',
+      grid: CHRONOTYPES.map((value) => `<button class="choice-pill" type="button" data-plan-action="choice" data-plan-key="chronotype" data-plan-value="${escapeHtml(value)}" aria-pressed="${planner.draft.chronotype === value}">${escapeHtml(value)}${planner.draft.chronotype === value ? icon('check', 18) : ''}</button>`).join(''),
+    };
+  }
+  if (step === 2) {
+    return {
+      title: 'How much deep work fits today?',
+      note: 'I protect that time and keep the rest light.',
+      grid: FOCUS_HOURS.map((value) => `<button class="choice-pill" type="button" data-plan-action="choice" data-plan-key="focusHours" data-plan-value="${value}" aria-pressed="${Number(planner.draft.focusHours) === value}">${value} hours${Number(planner.draft.focusHours) === value ? icon('check', 18) : ''}</button>`).join(''),
+    };
+  }
+  if (step === 3) {
+    const values = ['', ...OBSTACLES];
+    return {
+      title: 'What usually gets in the way?',
+      note: 'Choose none if today is clear.',
+      grid: values.map((value) => {
+        const label = value || 'Nothing in particular';
+        return `<button class="choice-pill" type="button" data-plan-action="choice" data-plan-key="obstacle" data-plan-value="${escapeHtml(value)}" aria-pressed="${planner.draft.obstacle === value}">${escapeHtml(label)}${planner.draft.obstacle === value ? icon('check', 18) : ''}</button>`;
+      }).join(''),
+    };
+  }
+  const length = dayLength(planner.draft.dayStart, planner.draft.dayEnd);
+  const sleep = sleepMinutes(planner.draft.dayStart, planner.draft.dayEnd);
+  const start = planner.draft.dayStart;
+  const end = planner.draft.dayEnd;
+  const conflict = hasWindowConflict(start, end) && !planner.conflict?.resolved;
+  const dayNote = `${Math.floor(length / 60)} hours ${String(length % 60).padStart(2, '0')} minutes awake · ${Math.floor(sleep / 60)} hours for sleep.`;
+  const goals = GOALS.map((goal) => {
+    const chosen = planner.draft.goals.includes(goal);
+    return `<button class="chip" type="button" data-plan-action="goal" data-plan-value="${escapeHtml(goal)}" aria-pressed="${chosen}">${escapeHtml(goal)}</button>`;
+  }).join('');
+  const warnings = [];
+  if (length < 480) warnings.push("That's a very short day. Give yourself at least 8 hours.");
+  if (length < 420) warnings.push('Under 7 hours. Your focus pays for it tomorrow.');
+  if (length > 1200) warnings.push("That's a very long day. Leave at least 4 hours for sleep.");
+  return {
+    title: 'When does your day run?',
+    note: 'Fifteen-minute steps. The end can be tomorrow.',
+    grid: `
+      <div class="planner-day-settings">
+        <div class="field"><label for="plan-day-start">Day starts</label>${dropdownMarkup({ id: 'plan-day-start', value: start, options: timeOptions(), label: 'Day starts', data: { time: '' } })}</div>
+        <div class="field"><label for="plan-day-end">Day ends</label>${dropdownMarkup({ id: 'plan-day-end', value: end, options: timeOptions(), label: 'Day ends', data: { time: '' } })}</div>
+      </div>
+      <p class="mode-note" data-role="day-note">${escapeHtml(dayNote)}</p>
+      ${warnings.map((warning) => `<p class="planner-warning">${escapeHtml(warning)}</p>`).join('')}
+      <p class="eyebrow" style="margin-top:var(--space-2)">What matters most? Choose up to two.</p>
+      <div class="chip-row">${goals}</div>
+      ${conflict ? `
+        <div class="danger-zone" data-role="day-conflict">
+          <p>Move your blocks to fit ${escapeHtml(start)}–${escapeHtml(end)}?</p>
+          <div class="control-row">
+            <button class="pill" type="button" data-plan-action="conflict-keep">Keep times</button>
+            <button class="pill pill--accent" type="button" data-plan-action="conflict-fit">Fit my day</button>
+          </div>
+        </div>` : ''}`,
+  };
+}
+
+function renderWizard() {
+  const question = wizardQuestion();
+  showPlannerOverlay(`
+    <div class="planner-card">
+      ${plannerHead('Build your day', 'Five questions. No login, no model.')}
+      <div class="planner-progress" aria-label="Question ${planner.step + 1} of 5">
+        ${Array.from({ length: 5 }, (_, index) => `<i class="${index < planner.step ? 'done' : index === planner.step ? 'current' : ''}"></i>`).join('')}
+      </div>
+      <div class="planner-question">
+        <h3>${escapeHtml(question.title)}</h3>
+        <p>${escapeHtml(question.note)}</p>
+        <div class="choice-grid ${planner.step === 4 ? 'choice-grid--form' : ''}">${question.grid}</div>
+        ${planner.error ? `<p class="planner-error" role="alert">${escapeHtml(planner.error)}</p>` : ''}
+      </div>
+      <div class="planner-actions">
+        <button class="pill" type="button" data-plan-action="wizard-back">${planner.step === 0 ? 'Cancel' : 'Back'}</button>
+        <button class="pill pill--accent" type="button" data-plan-action="wizard-next">${planner.step === 4 ? 'Build my day' : 'Next'}</button>
+      </div>
+      ${plannerFoot()}
+    </div>`, 'Five-question planner');
+  if (planner.step === 4) bindWizardDropdowns();
+}
+
+function bindWizardDropdowns() {
+  ['plan-day-start', 'plan-day-end'].forEach((id) => {
+    const node = ensurePlannerOverlay().querySelector(`#${id}`);
+    if (!node) return;
+    node.addEventListener('change', (event) => {
+      const key = id === 'plan-day-start' ? 'dayStart' : 'dayEnd';
+      planner.draft[key] = event.target.value;
+      planner.conflict = { resolved: false };
+      const length = dayLength(planner.draft.dayStart, planner.draft.dayEnd);
+      const note = ensurePlannerOverlay().querySelector('[data-role="day-note"]');
+      if (note) note.textContent = `${Math.floor(length / 60)} hours ${String(length % 60).padStart(2, '0')} minutes awake · ${Math.floor(sleepMinutes(planner.draft.dayStart, planner.draft.dayEnd) / 60)} hours for sleep.`;
+      setTimeout(() => { if (planner.view === 'wizard') renderWizard(); }, 0);
+    });
+  });
+}
+
+function startWizard() {
+  markPlannerSeen();
+  planner.view = 'wizard';
+  planner.step = 0;
+  planner.error = '';
+  planner.conflict = { resolved: false };
+  planner.draft = normalizeAnswers(state.plannerAnswers);
+  planner.draft.goals = [...planner.draft.goals];
+  planner.draft.seed = nextSeed();
+  renderWizard();
+}
+
+function currentPlan() {
+  return planner.plan;
+}
+
+function validWizardStep() {
+  const draft = planner.draft;
+  if (planner.step === 0 && !CAREER_ANSWERS.includes(draft.career)) return false;
+  if (planner.step === 1 && !CHRONOTYPES.includes(draft.chronotype)) return false;
+  if (planner.step === 2 && !FOCUS_HOURS.includes(Number(draft.focusHours))) return false;
+  if (planner.step === 3 && draft.obstacle !== '' && !OBSTACLES.includes(draft.obstacle)) return false;
+  if (planner.step === 4 && hasWindowConflict(draft.dayStart, draft.dayEnd) && !planner.conflict?.resolved) return false;
+  return true;
+}
+
+async function finishWizard() {
+  if (!validWizardStep()) {
+    planner.error = 'Pick one so I can build around it';
+    renderWizard();
+    return;
+  }
+  planner.error = '';
+  await generatePlan(planner.draft, planner.mode === 'today' ? 'today' : 'full');
+}
+
+async function generatePlan(rawAnswers, mode = 'full') {
+  const plan = buildPlanFor(rawAnswers);
+  planner.plan = plan;
+  planner.mode = mode;
+  planner.view = 'result';
+  planner.swapIndex = -1;
+  planner.conflict = { resolved: true };
+  planner.error = '';
+  planner.warning = mode === 'full' ? 'This replaces your current plan. You can undo it for 30 seconds.' : '';
+  pushPlanHistory(plan);
+  await savePlannerAnswers(plan.answers);
+  await persistPlan(plan);
+  renderResult();
+}
+
+function swapCandidates(block) {
+  const library = TASK_LIBRARY.filter((task) => task.id !== 50 && task.id !== block.taskId);
+  const related = library.filter((task) => task.category === block.category || task.energy === block.energy);
+  return (related.length ? related : library).slice(0, 6);
+}
+
+function renderSwapPanel(plan, block) {
+  if (planner.swapIndex < 0 || !block) return '';
+  return `
+    <div class="swap-list" data-role="swap-list">
+      <p class="eyebrow">Swap ${escapeHtml(block.title)} for</p>
+      ${swapCandidates(block).map((task) => `
+        <button class="choice-pill" type="button" data-plan-action="swap-task" data-plan-value="${task.id}">
+          ${escapeHtml(task.name)}<small>${task.durationMin} min · ${escapeHtml(task.category)}</small>
+        </button>`).join('')}
+      <button class="pill pill--small" type="button" data-plan-action="swap-next">Another block</button>
+    </div>`;
+}
+
+function renderResult() {
+  const plan = currentPlan();
+  if (!plan) { openGenerateMenu(); return; }
+  planner.view = 'result';
+  const modes = [['full', 'Full day'], ['fill', 'Fill gaps'], ['today', 'Today only']];
+  const rows = (plan.blocks || []).map((block, index) => `
+    <div class="plan-row" data-plan-row="${index}">
+      <span class="plan-time">${escapeHtml(block.startTime)}<br><small>${escapeHtml(block.endTime)}</small></span>
+      <span class="plan-art" aria-hidden="true">${taskArt(block.art)}</span>
+      <span class="plan-copy"><strong>${escapeHtml(block.title)}</strong><span>${escapeHtml(block.reason || block.why || block.description || '')}</span></span>
+      <span class="plan-kind">${escapeHtml(block.kind || 'task')}</span>
+    </div>`).join('');
+  const reasons = (plan.reasons || []).slice(0, 8).map((reason) => `<li>${escapeHtml(reason)}</li>`).join('');
+  const warnings = (plan.warnings || []).length
+    ? plan.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')
+    : '<li>No warnings. Sleep stays at the end.</li>';
+  const historyLabel = planner.history.length
+    ? `${planner.historyIndex + 1} of ${planner.history.length}`
+    : '1 of 1';
+  showPlannerOverlay(`
+    <div class="planner-card">
+      ${plannerHead('Your day, built', `${plan.blocks?.length || 0} blocks · ${escapeHtml(plan.answers?.dayStart || '06:00')} to ${escapeHtml(plan.answers?.dayEnd || '22:00')}`)}
+      <div class="planner-meta">
+        <span class="variation-chip">${escapeHtml(variationLabel(plan))}</span>
+        <div class="mode-segment" role="group" aria-label="How to use this plan">
+          ${modes.map(([value, label]) => `<button class="mode-button" type="button" data-plan-action="set-mode" data-plan-value="${value}" aria-pressed="${planner.mode === value}">${label}</button>`).join('')}
+        </div>
+      </div>
+      ${planner.warning ? `<p class="planner-warning">${escapeHtml(planner.warning)}</p>` : ''}
+      <div class="planner-timeline">${rows}</div>
+      <div class="planner-columns">
+        <section><h3>Why this plan</h3><ol>${reasons}</ol></section>
+        <div class="planner-notes">
+          <section><h3>Coach's note</h3><p class="coach-note">${escapeHtml(plan.coachNote || careerProfileFor(plan.answers?.career).note)}</p></section>
+          <section><h3>Warnings</h3><ul>${warnings}</ul></section>
+        </div>
+      </div>
+      ${renderSwapPanel(plan, plan.blocks?.[planner.swapIndex])}
+      ${planner.error ? `<p class="planner-error" role="alert">${escapeHtml(planner.error)}</p>` : ''}
+      <div class="planner-actions">
+        <button class="pill" type="button" data-plan-action="result-back">Back</button>
+        <button class="pill" type="button" data-plan-action="swap-toggle">Swap a task</button>
+        <button class="pill" type="button" data-plan-action="shuffle">${icon('shuffle', 18)} Shuffle</button>
+        <button class="pill pill--accent" type="button" data-plan-action="use-plan">Use this plan</button>
+      </div>
+      <div class="history-bar">
+        <button class="pill" type="button" data-plan-action="history-prev" ${planner.historyIndex >= planner.history.length - 1 ? 'disabled' : ''}>Prev</button>
+        <span>Last five plans · ${escapeHtml(historyLabel)}</span>
+        <button class="pill" type="button" data-plan-action="history-next" ${planner.historyIndex <= 0 ? 'disabled' : ''}>Next</button>
+      </div>
+      ${plannerFoot()}
+    </div>`, 'Generated plan');
+}
+
+function renderApplyConfirm() {
+  const plan = currentPlan();
+  if (!plan) { openGenerateMenu(); return; }
+  planner.view = 'confirm';
+  const modeLabel = planner.mode === 'today' ? 'today only' : planner.mode === 'fill' ? 'free gaps only' : 'your whole day';
+  showPlannerOverlay(`
+    <div class="quick-card">
+      ${plannerHead('Before I apply', `This uses ${modeLabel}.`)}
+      <p><strong>You have ${planner.tickCount} blocks ticked today. Keep them?</strong></p>
+      <p class="mode-note">I match ticks by task name and time.</p>
+      ${planner.mode === 'full' ? '<p class="planner-warning">This replaces your current plan. You can undo it for 30 seconds.</p>' : ''}
+      <div class="control-row">
+        <button class="pill pill--accent" type="button" data-plan-action="confirm-keep">Keep my ticks</button>
+        <button class="pill" type="button" data-plan-action="confirm-fresh">Start fresh</button>
+      </div>
+      <div class="control-row"><button class="link-button" type="button" data-plan-action="confirm-back">Back</button></div>
+      ${plannerFoot()}
+    </div>`, 'Confirm plan');
+}
+
+function prepareApply() {
+  const plan = currentPlan();
+  if (!plan) return;
+  planner.tickCount = state.day.tasks?.length || 0;
+  if (planner.tickCount > 0) renderApplyConfirm();
+  else applyPlan(plan, false);
+}
+
+function rememberUndo(plan, mode, keepTicks) {
+  const snapshot = {
+    planId: plan.id, date: state.today, mode, keepTicks,
+    tasks: clone(state.tasks), override: clone(state.override),
+    completions: clone(state.day.tasks), savedAt: Date.now(),
+  };
+  try { localStorage.setItem(PLANNER_UNDO_KEY, JSON.stringify(snapshot)); } catch { /* storage is optional */ }
+}
+
+function optimisticApply(plan, mode, keepTicks) {
+  const before = visibleTasks();
+  const beforeById = new Map(before.map((task) => [String(task.id), taskKey(task.title, task.startTime)]));
+  const doneKeys = new Set(state.day.tasks.map((row) => beforeById.get(String(row.task_id)) || taskKey(row.task_title, '')));
+  const seed = Math.floor(Date.now() % 100000000);
+  let tasks = state.tasks;
+  let override = state.override;
+  let appliedCount = 0;
+
+  if (mode === 'today') {
+    override = plan.blocks.map((block, index) => ({
+      ...blockToTask(block, index, 'today-plan', -(seed + index + 1)),
+      offset: block.offset,
+      kind: block.kind,
+      essential: Boolean(block.essential),
+      minimumDay: Boolean(block.minimumDay),
+      why: block.why || '',
+      reason: block.reason || '',
+    }));
+    appliedCount = override.length;
+  } else if (mode === 'fill') {
+    const added = fillPlanBlocks(plan, before);
+    appliedCount = added.length;
+    if (override) {
+      override = [...before, ...added.map((block, index) => ({
+        ...blockToTask(block, index, 'today-fill', -(seed + index + 1)),
+        offset: block.offset, kind: block.kind,
+      }))].sort((a, b) => offsetOf(a.startTime, plan.answers.dayStart) - offsetOf(b.startTime, plan.answers.dayStart));
+    } else {
+      tasks = [...state.tasks, ...added.map((block, index) => blockToTask(block, index, 'fill-plan', -(seed + index + 1)))];
+    }
+  } else {
+    tasks = plan.blocks.map((block, index) => blockToTask(block, index, 'new-plan', -(seed + index + 1)));
+    override = null;
+    appliedCount = tasks.length;
+  }
+
+  state.tasks = tasks;
+  state.override = override;
+  const shown = visibleTasks();
+  if (keepTicks) {
+    state.day.tasks = shown
+      .filter((task) => doneKeys.has(taskKey(task.title, task.startTime)))
+      .map((task) => ({
+        task_id: task.id, task_title: task.title,
+        duration_min: task.durationMin, category: task.category,
+      }));
+  } else {
+    state.day.tasks = [];
+  }
+  state.day.total = shown.length;
+  state.day.completed = state.day.tasks.length;
+  state.day.progress = progressOf(state.day.completed, state.day.total);
+  state.day.level = levelFor(state.day.progress);
+  state.selectedTaskId = shown[0]?.id ?? null;
+  state.plans = [withCoachNote(plan), ...state.plans.filter((item) => String(item.id) !== String(plan.id))].slice(0, 10);
+  saveCache(state);
+  closePlannerOverlay();
+  render();
+  const rows = [...el.main.querySelectorAll('.timeline-row')].slice(0, appliedCount);
+  if (reducedMotion()) {
+    sound.play('add', { volume: 0.24, force: true });
+  } else {
+    rows.forEach((row, index) => {
+      setTimeout(() => {
+        row.classList.add('is-added');
+        sound.play('add', { volume: 0.2 + Math.min(0.12, index * 0.008), rate: 1 + index * 0.012, force: true });
+      }, index * 60);
+    });
+  }
+  requestAnimationFrame(() => el.main.querySelector('.timeline-row')?.focus({ preventScroll: true }));
+  return appliedCount;
+}
+
+async function applyPlan(plan, keepTicks) {
+  if (!plan) return;
+  const mode = planner.mode;
+  const body = { date: state.today, mode, keepTicks };
+  rememberUndo(plan, mode, keepTicks);
+  const appliedCount = optimisticApply(plan, mode, keepTicks);
+  const sleepAt = plan.blocks.find((block) => block.kind === 'sleep')?.startTime || plan.answers.dayEnd || '22:00';
+  planner.lastApply = { planId: plan.id, date: state.today, mode, at: Date.now() };
+  const msg = `Plan applied. ${appliedCount} blocks, sleep at ${sleepAt}.`;
+
+  if (Number(plan.id) > 0 && state.online && api.isOnline()) {
+    try {
+      const result = await api.post(`/plans/${plan.id}/apply`, body);
+      if (Array.isArray(result.tasks) && !result.override) state.tasks = result.tasks;
+      state.override = result.override || null;
+      const shown = visibleTasks();
+      state.day.total = shown.length;
+      state.selectedTaskId = shown[0]?.id ?? null;
+      announceBadges(result.badges || []);
+      await refreshToday();
+      saveCache(state);
+      render();
+    } catch (error) {
+      if (retryable(error)) {
+        queueWrite(state, 'planApply', { planId: plan.id, date: state.today, mode, body });
+        toast('Saved here. It will sync when the server is back.');
+      }
+    }
+  } else if (Number(plan.id) > 0) {
+    queueWrite(state, 'planApply', { planId: plan.id, date: state.today, mode, body });
+    toast('Saved here. It will sync when the server is back.');
+  }
+
+  toast(msg, '', { duration: 30000, actions: [{ label: 'Undo (30s)', onClick: undoPlan }] });
+  requestAnimationFrame(() => el.main.querySelector('.timeline-row')?.focus({ preventScroll: true }));
+}
+
+async function undoPlan() {
+  let snapshot = null;
+  try { snapshot = JSON.parse(localStorage.getItem(PLANNER_UNDO_KEY) || 'null'); } catch { snapshot = null; }
+  if (!snapshot || Date.now() - snapshot.savedAt > 30000) {
+    toast('That undo window has passed.', 'error');
+    return;
+  }
+  const planId = planner.lastApply?.planId || snapshot.planId;
+  state.queue = state.queue.filter((op) => op.type !== 'planApply' && op.type !== 'planUndo');
+  if (state.online && api.isOnline() && Number(planId) > 0) {
+    try {
+      const result = await api.post(`/plans/${planId}/undo`, { date: snapshot.date });
+      if (Array.isArray(result.tasks) && !result.override) state.tasks = result.tasks;
+      state.override = result.override || null;
+      announceBadges(result.badges || []);
+      await refreshToday();
+    } catch {
+      restoreUndoSnapshot(snapshot);
+    }
+  } else {
+    restoreUndoSnapshot(snapshot);
+  }
+  try { localStorage.removeItem(PLANNER_UNDO_KEY); } catch { /* storage is optional */ }
+  saveCache(state);
+  render();
+  toast('Plan undone.');
+  requestAnimationFrame(() => el.main.querySelector('.timeline-row')?.focus({ preventScroll: true }));
+}
+
+function restoreUndoSnapshot(snapshot) {
+  state.tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : state.tasks;
+  state.override = Array.isArray(snapshot.override) ? snapshot.override : null;
+  const shown = visibleTasks();
+  state.day.tasks = Array.isArray(snapshot.completions) ? snapshot.completions : [];
+  state.day.total = shown.length;
+  state.day.completed = state.day.tasks.length;
+  state.day.progress = progressOf(state.day.completed, state.day.total);
+  state.day.level = levelFor(state.day.progress);
+  state.selectedTaskId = shown[0]?.id ?? null;
+}
+
+function ensureLibraryOverlay() {
+  if (libraryOverlay) return libraryOverlay;
+  libraryOverlay = document.createElement('div');
+  libraryOverlay.className = 'library-overlay';
+  libraryOverlay.id = 'library-overlay';
+  libraryOverlay.hidden = true;
+  libraryOverlay.setAttribute('role', 'dialog');
+  libraryOverlay.setAttribute('aria-modal', 'true');
+  libraryOverlay.setAttribute('aria-label', 'Task library');
+  document.body.append(libraryOverlay);
+  libraryOverlay.addEventListener('click', handleLibraryClick);
+  libraryOverlay.addEventListener('input', (event) => {
+    if (event.target.id === 'library-search') {
+      library.query = event.target.value;
+      const count = libraryOverlay.querySelector('[data-role="library-count"]');
+      if (count) count.textContent = `${libraryFiltered().length} of ${TASK_LIBRARY.length} blocks`;
+      const grid = libraryOverlay.querySelector('[data-role="library-grid"]');
+      if (grid) grid.innerHTML = libraryCards(libraryFiltered());
+      return;
+    }
+    const time = event.target.closest('[data-lib-time]');
+    if (time?.tagName === 'INPUT') {
+      library.times[time.dataset.libTime] = time.value;
+    }
+  });
+  libraryOverlay.addEventListener('change', handleLibraryChange);
+  return libraryOverlay;
+}
+
+function libraryFiltered() {
+  const needle = library.query.trim().toLowerCase();
+  const order = { early: 0, morning: 1, midday: 2, afternoon: 3, evening: 4, any: 5 };
+  return TASK_LIBRARY
+    .filter((task) => (library.category === 'All' || task.category === library.category)
+      && (library.energy === 'all' || task.energy === library.energy)
+      && (!needle || `${task.name} ${task.category} ${task.why} ${task.window}`.toLowerCase().includes(needle)))
+    .sort((a, b) => library.sort === 'duration'
+      ? b.minutes - a.minutes || a.id - b.id
+      : (order[a.window] ?? 6) - (order[b.window] ?? 6) || a.id - b.id);
+}
+
+function libraryCards(rows) {
+  return rows.map((task) => {
+    const time = library.times[task.id] || library.time;
+    return `
+      <article class="library-item">
+        <div class="library-item-head">${taskIcon(task.art)}<h3>${escapeHtml(task.name)}</h3></div>
+        <p>${escapeHtml(task.why)}</p>
+        <div class="library-item-meta"><span>${escapeHtml(task.category)}</span><span>${task.minutes} min</span><span>${escapeHtml(task.energy)} energy</span></div>
+        <div class="library-item-actions">
+          ${dropdownMarkup({ id: `lib-time-${task.id}`, value: time, options: timeOptions(), label: `Start time for ${task.name}`, data: { libTime: task.id, time: '' }, placeholder: 'Add at' })}
+          <button class="pill pill--accent pill--small" type="button" data-lib-action="add" data-lib-id="${task.id}">Add</button>
+        </div>
+      </article>`;
+  }).join('') || '<p class="library-count">No blocks match that search.</p>';
+}
+
+function renderLibrary() {
+  const overlay = ensureLibraryOverlay();
+  const categories = ['All', ...new Set(TASK_LIBRARY.map((task) => task.category))];
+  overlay.innerHTML = `
+    <div class="library-card">
+      <div class="library-head">
+        <div><p class="eyebrow planner-eyebrow">Fifty fixed blocks</p><h2>Pick from library</h2><p>Choose a block and a start time.</p></div>
+        <button class="link-button" type="button" data-lib-action="close" aria-label="Close library">${icon('x', 22)}</button>
+      </div>
+      <div class="library-body">
+        <div class="library-tools">
+          <label class="library-search">${icon('search', 18)}<span class="visually-hidden">Search the library</span><input id="library-search" type="search" autocomplete="off" placeholder="Search blocks" value="${escapeHtml(library.query)}"></label>
+          <div class="chip-row">${categories.map((category) => `<button class="chip" type="button" data-lib-action="category" data-lib-value="${escapeHtml(category)}" aria-pressed="${library.category === category}">${escapeHtml(category)}</button>`).join('')}</div>
+          <div class="library-filters">
+            ${dropdownMarkup({ id: 'lib-energy', value: library.energy, options: [{ value: 'all', label: 'Any energy' }, { value: 'low', label: 'Low energy' }, { value: 'med', label: 'Medium energy' }, { value: 'high', label: 'High energy' }], label: 'Energy filter' })}
+            ${dropdownMarkup({ id: 'lib-sort', value: library.sort, options: [{ value: 'time', label: 'Sort by time of day' }, { value: 'duration', label: 'Sort by duration' }], label: 'Sort library' })}
+            <button class="pill" type="button" data-lib-action="own">Add my own block</button>
+          </div>
+        </div>
+        ${library.pending ? `
+          <div class="danger-zone">
+            <p class="overlap-copy">That overlaps ${escapeHtml(library.pending.overlapTitle)}. Move it or swap?</p>
+            <div class="control-row">
+              <button class="pill pill--accent" type="button" data-lib-action="move">Move</button>
+              <button class="pill" type="button" data-lib-action="swap">Swap</button>
+              <button class="pill" type="button" data-lib-action="cancel-overlap">Cancel</button>
+            </div>
+          </div>` : ''}
+        <p class="library-count" data-role="library-count">${libraryFiltered().length} of ${TASK_LIBRARY.length} blocks</p>
+        <div class="library-grid" data-role="library-grid">${libraryCards(libraryFiltered())}</div>
+      </div>
+    </div>`;
+}
+
+function openLibrary() {
+  library.query = '';
+  library.category = 'All';
+  library.energy = 'all';
+  library.sort = 'time';
+  library.pending = null;
+  library.times = {};
+  renderLibrary();
+  libraryOverlay.hidden = false;
+  syncGenerateFab();
+  sound.play('modal-open');
+  requestAnimationFrame(() => libraryOverlay.querySelector('#library-search')?.focus());
+}
+
+function closeLibrary() {
+  if (!libraryOverlay || libraryOverlay.hidden) return;
+  libraryOverlay.hidden = true;
+  libraryOverlay.innerHTML = '';
+  sound.play('modal-close');
+  syncGenerateFab();
+}
+
+function overlapsAt(task, time) {
+  const start = toMinutes(time);
+  const end = start + Math.max(1, Number(task.minutes) || 0);
+  return visibleTasks().find((existing) => {
+    const otherStart = toMinutes(existing.startTime);
+    const otherEnd = otherStart + Math.max(1, Number(existing.durationMin) || 0);
+    return start < otherEnd && end > otherStart;
+  }) || null;
+}
+
+function nextFreeTime(task, time) {
+  let cursor = toMinutes(time);
+  for (let step = 0; step < 96; step += 1) {
+    const value = `${String(Math.floor(cursor / 60) % 24).padStart(2, '0')}:${String(cursor % 60).padStart(2, '0')}`;
+    if (!overlapsAt(task, value)) return value;
+    cursor += 15;
+  }
+  return time;
+}
+
+async function saveOverride(blocks) {
+  state.override = blocks;
+  state.day.total = blocks.length;
+  state.day.completed = state.day.tasks.length;
+  state.day.progress = progressOf(state.day.completed, state.day.total);
+  state.day.level = levelFor(state.day.progress);
+  saveCache(state);
+  if (state.online && api.isOnline()) {
+    try { await api.put(`/days/${state.today}/override`, { blocks }); }
+    catch { queueWrite(state, 'dayFit', { date: state.today, blocks }); toast('Saved here. It will sync when the server is back.'); }
+  } else {
+    queueWrite(state, 'dayFit', { date: state.today, blocks });
+    toast('Saved here. It will sync when the server is back.');
+  }
+}
+
+async function removeVisibleTask(id) {
+  if (state.override) {
+    await saveOverride(state.override.filter((task) => String(task.id) !== String(id)));
+    return;
+  }
+  if (String(id).startsWith('task-') || Number(id) < 0) {
+    state.tasks = state.tasks.filter((task) => String(task.id) !== String(id));
+    saveCache(state);
+    return;
+  }
+  await doWrite({
+    type: 'taskDelete', payload: { id },
+    optimistic: () => { state.tasks = state.tasks.filter((task) => String(task.id) !== String(id)); },
+    call: () => api.del(`/tasks/${id}`),
+  });
+}
+
+async function addLibraryTask(task, time, replaceId = null) {
+  const body = {
+    title: task.name, startTime: time, durationMin: task.minutes,
+    category: task.category, art: task.art, description: task.why, details: [task.why],
+  };
+  sound.play('add');
+  if (replaceId !== null) await removeVisibleTask(replaceId);
+  let newId = null;
+  if (state.override) {
+    newId = -(Math.floor(Date.now() % 100000000) + 1);
+    const blocks = [...state.override, { ...body, id: newId, position: state.override.length + 1 }]
+      .sort((a, b) => a.startTime.localeCompare(b.startTime))
+      .map((block, index) => ({ ...block, position: index + 1 }));
+    await saveOverride(blocks);
+  } else {
+    newId = uid('task');
+    const payload = { ...body, clientId: newId, tempId: newId, date: state.today };
+    await doWrite({
+      type: 'taskCreate', payload,
+      optimistic: () => { state.tasks.push({ ...body, id: newId, clientId: newId, position: state.tasks.length + 1, archived: false }); },
+      call: () => api.post('/tasks', payload),
+      refresh: true,
+    });
+  }
+  library.pending = null;
+  closeLibrary();
+  editingTaskId = newId;
+  addingTask = false;
+  state.selectedTaskId = newId;
+  if (currentRoute().path !== '/timetable') location.hash = '#/timetable';
+  render();
+  toast(`${task.name} added. Change anything you like.`);
+}
+
+async function libraryAdd(taskId, time) {
+  const task = TASK_LIBRARY.find((item) => item.id === Number(taskId));
+  if (!task) return;
+  const overlap = overlapsAt(task, time);
+  if (overlap) {
+    library.pending = { taskId: task.id, time, overlapId: overlap.id, overlapTitle: overlap.title };
+    renderLibrary();
+    return;
+  }
+  await addLibraryTask(task, time);
+}
+
+async function handleLibraryClick(event) {
+  const trigger = event.target.closest('[data-lib-action]');
+  if (!trigger) return;
+  const action = trigger.dataset.libAction;
+  if (action === 'close') { closeLibrary(); return; }
+  if (action === 'category') { library.category = trigger.dataset.libValue; renderLibrary(); return; }
+  if (action === 'own') {
+    closeLibrary();
+    addingTask = true;
+    editingTaskId = null;
+    if (currentRoute().path !== '/timetable') location.hash = '#/timetable';
+    render();
+    return;
+  }
+  if (action === 'add') {
+    const id = `lib-time-${trigger.dataset.libId}`;
+    const time = library.times[trigger.dataset.libId] || ensureLibraryOverlay().querySelector(`#${id}`)?.value || library.time;
+    await libraryAdd(trigger.dataset.libId, time);
+    return;
+  }
+  if (action === 'cancel-overlap') { library.pending = null; renderLibrary(); return; }
+  if (!library.pending) return;
+  const task = TASK_LIBRARY.find((item) => item.id === library.pending.taskId);
+  if (!task) return;
+  if (action === 'move') {
+    const time = nextFreeTime(task, library.pending.time);
+    await addLibraryTask(task, time);
+  } else if (action === 'swap') {
+    await addLibraryTask(task, library.pending.time, library.pending.overlapId);
+  }
+}
+
+function handleLibraryChange(event) {
+  if (!event.target.matches('dropdown-menu')) return;
+  if (event.target.id === 'lib-energy') {
+    library.energy = event.target.value;
+    setTimeout(renderLibrary, 0);
+  } else if (event.target.id === 'lib-sort') {
+    library.sort = event.target.value;
+    setTimeout(renderLibrary, 0);
+  } else if (event.target.id.startsWith('lib-time-')) {
+    library.times[event.target.id.replace('lib-time-', '')] = event.target.value;
+  }
+}
+
+async function handlePlannerClick(event) {
+  const trigger = event.target.closest('[data-plan-action]');
+  if (!trigger) return;
+  const action = trigger.dataset.planAction;
+  const value = trigger.dataset.planValue;
+  if (action === 'close') { closePlannerOverlay(); return; }
+  if (action === 'choice') {
+    planner.draft[trigger.dataset.planKey] = trigger.dataset.planKey === 'focusHours' ? Number(value) : value;
+    planner.error = '';
+    renderWizard();
+    return;
+  }
+  if (action === 'goal') {
+    const goals = [...planner.draft.goals];
+    const index = goals.indexOf(value);
+    if (index >= 0) goals.splice(index, 1);
+    else {
+      goals.push(value);
+      if (goals.length > 2) goals.shift();
+    }
+    planner.draft.goals = goals;
+    renderWizard();
+    return;
+  }
+  if (action === 'wizard-back') {
+    if (planner.step === 0) closePlannerOverlay();
+    else { planner.step -= 1; planner.error = ''; renderWizard(); }
+    return;
+  }
+  if (action === 'wizard-next') {
+    if (planner.step < 4) { planner.step += 1; planner.error = ''; renderWizard(); }
+    else await finishWizard();
+    return;
+  }
+  if (action === 'conflict-keep') {
+    planner.conflict = { ...(planner.conflict || {}), resolved: true };
+    renderWizard();
+    return;
+  }
+  if (action === 'conflict-fit') {
+    await fitDay(planner.draft.dayStart, planner.draft.dayEnd);
+    planner.conflict = { ...(planner.conflict || {}), resolved: true };
+    renderWizard();
+    return;
+  }
+  if (action === 'generate-again' || action === 'today-only') {
+    const mode = action === 'today-only' ? 'today' : 'full';
+    planner.mode = mode;
+    await generatePlan(state.plannerAnswers, mode);
+    return;
+  }
+  if (action === 'change-answers') { startWizard(); return; }
+  if (action === 'pick-library') { closePlannerOverlay(); openLibrary(); return; }
+  if (action === 'set-mode') {
+    planner.mode = value;
+    planner.warning = value === 'full' ? 'This replaces your current plan. You can undo it for 30 seconds.' : '';
+    renderResult();
+    return;
+  }
+  if (action === 'shuffle') {
+    const plan = currentPlan();
+    if (plan) await generatePlan(plan.answers, planner.mode);
+    return;
+  }
+  if (action === 'swap-toggle') {
+    const plan = currentPlan();
+    planner.swapIndex = planner.swapIndex < 0 && plan?.blocks?.length ? 0 : -1;
+    renderResult();
+    return;
+  }
+  if (action === 'swap-next') {
+    const plan = currentPlan();
+    if (plan?.blocks?.length) planner.swapIndex = (planner.swapIndex + 1) % plan.blocks.length;
+    renderResult();
+    return;
+  }
+  if (action === 'swap-task') {
+    const plan = currentPlan();
+    const block = plan?.blocks?.[planner.swapIndex];
+    const replacement = TASK_LIBRARY.find((task) => task.id === Number(value));
+    if (block && replacement) {
+      const offset = Number(block.offset) || offsetOf(block.startTime, plan.answers.dayStart);
+      const startMin = plannerToMinutes(plan.answers.dayStart);
+      plan.blocks[planner.swapIndex] = {
+        ...block,
+        taskId: replacement.id,
+        title: replacement.name,
+        category: replacement.category,
+        art: replacement.art,
+        why: replacement.why,
+        durationMin: replacement.minutes,
+        startTime: clockFromOffset(offset, startMin),
+        endTime: clockFromOffset(offset + replacement.minutes, startMin),
+        reason: `I swapped this for ${replacement.name.toLowerCase()}. ${replacement.why}`,
+      };
+      plan.reasons = [...(plan.reasons || []), `I swapped ${block.title.toLowerCase()} for ${replacement.name.toLowerCase()} at ${block.startTime}.`].slice(-8);
+      sound.play('add');
+    }
+    renderResult();
+    return;
+  }
+  if (action === 'result-back') { openGenerateMenu(); return; }
+  if (action === 'use-plan') { prepareApply(); return; }
+  if (action === 'confirm-keep') { await applyPlan(currentPlan(), true); return; }
+  if (action === 'confirm-fresh') { await applyPlan(currentPlan(), false); return; }
+  if (action === 'confirm-back') { renderResult(); return; }
+  if (action === 'history-prev' || action === 'history-next') {
+    const step = action === 'history-prev' ? 1 : -1;
+    const next = planner.historyIndex + step;
+    if (next >= 0 && next < planner.history.length) {
+      planner.historyIndex = next;
+      planner.plan = planner.history[next];
+      planner.swapIndex = -1;
+      renderResult();
+    }
+  }
+}
+
+function handlePlannerChange(event) {
+  if (!event.target.matches('dropdown-menu')) return;
+  if (event.target.id.startsWith('lib-')) return;
+  if (event.target.id.startsWith('plan-day-')) return;
+}
+
+function initPlannerUi() {
+  generateFab = document.createElement('button');
+  generateFab.className = 'generate-fab';
+  generateFab.type = 'button';
+  generateFab.dataset.action = 'generate-tasks';
+  generateFab.innerHTML = `${icon('wand', 20)} Generate tasks`;
+  generateFab.addEventListener('click', handleClick);
+  document.body.append(generateFab);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (document.querySelector('.dropdown-panel:not([hidden])')) return;
+    if (libraryOverlay && !libraryOverlay.hidden) closeLibrary();
+    else if (plannerOverlay && !plannerOverlay.hidden) closePlannerOverlay();
+  });
+}
+
 function render() {
   const { path, params } = currentRoute();
   const previousPath = lastRenderedPath;
@@ -797,6 +1992,7 @@ function render() {
   renderNav();
   renderTopbar();
   syncSoundUi();
+  syncGenerateFab();
   if (routeChanged && previousPath) {
     sound.play('nav');
     closeSoundMixer();
@@ -911,7 +2107,7 @@ async function toggleTask(id) {
     burstConfetti();
     toast('Perfect day. Every block ticked.', 'badge');
   }
-  const task = state.tasks.find((item) => String(item.id) === String(id));
+  const task = visibleTasks().find((item) => String(item.id) === String(id));
   await doWrite({
     type: done ? 'tick' : 'untick',
     payload: { date: state.today, taskId: id },
@@ -953,11 +2149,15 @@ async function handleSubmit(event) {
     const id = editingTaskId;
     const body = readTaskForm(form);
     sound.play('save');
-    await doWrite({
-      type: 'taskUpdate', payload: { id, ...body },
-      optimistic: () => { state.tasks = state.tasks.map((task) => String(task.id) === String(id) ? { ...task, ...body } : task); },
-      call: () => api.patch(`/tasks/${id}`, body),
-    });
+    if (state.override) {
+      await saveOverride(state.override.map((task) => String(task.id) === String(id) ? { ...task, ...body } : task));
+    } else {
+      await doWrite({
+        type: 'taskUpdate', payload: { id, ...body },
+        optimistic: () => { state.tasks = state.tasks.map((task) => String(task.id) === String(id) ? { ...task, ...body } : task); },
+        call: () => api.patch(`/tasks/${id}`, body),
+      });
+    }
     editingTaskId = null;
     render();
     return;
@@ -967,13 +2167,20 @@ async function handleSubmit(event) {
     const body = readTaskForm(form);
     sound.play('add');
     const tempId = uid('task');
-    const payload = { ...body, clientId: tempId, tempId, date: state.today };
-    await doWrite({
-      type: 'taskCreate', payload,
-      optimistic: () => { state.tasks.push({ id: tempId, clientId: tempId, ...body, position: state.tasks.length + 1, archived: false }); },
-      call: () => api.post('/tasks', payload),
-      refresh: true,
-    });
+    if (state.override) {
+      await saveOverride([...state.override, { ...body, id: tempId, position: state.override.length + 1 }]
+        .sort((a, b) => a.startTime.localeCompare(b.startTime))
+        .map((task, index) => ({ ...task, position: index + 1 })));
+      state.selectedTaskId = tempId;
+    } else {
+      const payload = { ...body, clientId: tempId, tempId, date: state.today };
+      await doWrite({
+        type: 'taskCreate', payload,
+        optimistic: () => { state.tasks.push({ id: tempId, clientId: tempId, ...body, position: state.tasks.length + 1, archived: false }); },
+        call: () => api.post('/tasks', payload),
+        refresh: true,
+      });
+    }
     addingTask = false;
     render();
     return;
@@ -1066,6 +2273,10 @@ async function handleClick(event) {
       (fromNav ? el.sidebar : el.topbar).querySelector('[data-action="sound-toggle"]')?.focus();
       break;
     }
+    case 'generate-tasks':
+      if (plannerSeen) openGenerateMenu();
+      else startWizard();
+      break;
     case 'open-plan': location.hash = '#/timetable'; break;
     case 'start-next':
       if (id) state.selectedTaskId = id;
@@ -1087,19 +2298,15 @@ async function handleClick(event) {
       removingTaskId = id;
       render();
       setTimeout(async () => {
-        await doWrite({
-          type: 'taskDelete', payload,
-          optimistic: () => { state.tasks = state.tasks.filter((task) => String(task.id) !== String(id)); },
-          call: () => api.del(`/tasks/${id}`),
-        });
+        await removeVisibleTask(id);
         removingTaskId = null;
         deleteAskId = null;
-        state.selectedTaskId = state.tasks[0]?.id || null;
+        state.selectedTaskId = visibleTasks()[0]?.id || null;
         render();
       }, 220);
       break;
     }
-    case 'task-add': sound.play('add'); addingTask = true; editingTaskId = null; render(); break;
+    case 'task-add': openLibrary(); break;
     case 'cancel-form': addingTask = false; editingTaskId = null; render(); break;
     case 'task-reset': {
       if (!resetAsk) { resetAsk = true; render(); break; }
@@ -1107,7 +2314,7 @@ async function handleClick(event) {
       const payload = { date: state.today };
       await doWrite({
         type: 'taskReset', payload,
-        optimistic: () => { state.tasks = []; },
+        optimistic: () => { state.tasks = []; state.override = null; },
         call: () => api.post('/tasks/reset-default', payload),
         refresh: true,
       });
@@ -1212,6 +2419,7 @@ async function boot() {
   initInteractionFeedback();
   initSoundMixer();
   initSoundPopover();
+  initPlannerUi();
   window.addEventListener('brainupgrade:sound', syncSoundUi);
   window.addEventListener('brainupgrade:music', syncMusicUi);
 
@@ -1235,6 +2443,8 @@ async function boot() {
     editingTaskId = null;
     addingTask = false;
     deleteAskId = null;
+    closePlannerOverlay();
+    closeLibrary();
     render();
   });
   el.main.addEventListener('click', handleClick);

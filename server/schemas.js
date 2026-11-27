@@ -63,6 +63,8 @@ export const dayOverrideImportRow = z.object({
   updatedAt: z.string().max(40).optional(),
 });
 
+export const dayOverridePut = z.object({ blocks: z.array(importRow).max(100) });
+
 export const taskBody = z.object({
   title: z.string().trim().min(1).max(120),
   startTime: timeSchema,

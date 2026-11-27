@@ -1,6 +1,7 @@
 import { icon } from '../icons.js';
 import * as sound from '../sound-manager.js';
 import { SCENES } from './scenes.js';
+import { dropdownMarkup } from '../dropdown.js';
 
 const ICONS = {
   'cloud-rain': 'droplets',
@@ -117,14 +118,10 @@ function build() {
           <input type="range" min="0" max="100" value="${state.ambientVolume}" data-volume="ambient" aria-label="Ambient volume">
         </label>
         <label class="mixer-field">Fade
-          <select data-setting="fade" aria-label="Fade time">
-            ${[1, 2, 3].map((value) => `<option value="${value}" ${state.fade === value ? 'selected' : ''}>${value} second${value > 1 ? 's' : ''}</option>`).join('')}
-          </select>
+          ${dropdownMarkup({ id: 'mixer-fade', value: String(state.fade), options: [1, 2, 3].map((value) => ({ value: String(value), label: `${value} second${value > 1 ? 's' : ''}` })), label: 'Fade time', data: { setting: 'fade' } })}
         </label>
         <label class="mixer-field">Sleep timer
-          <select data-setting="sleep" aria-label="Sleep timer">
-            ${[0, 15, 30, 60].map((value) => `<option value="${value}" ${state.sleepMinutes === value ? 'selected' : ''}>${value ? `${value} minutes` : 'Off'}</option>`).join('')}
-          </select>
+          ${dropdownMarkup({ id: 'mixer-sleep', value: String(state.sleepMinutes), options: [0, 15, 30, 60].map((value) => ({ value: String(value), label: value ? `${value} minutes` : 'Off' })), label: 'Sleep timer', data: { setting: 'sleep' } })}
         </label>
       </div>
 
@@ -136,14 +133,10 @@ function build() {
 
       <div class="mixer-section mixer-focus">
         <label class="mixer-field">Focus scene
-          <select data-setting="focusScene" aria-label="Focus scene">
-            ${SCENES.map((scene) => `<option value="${scene.id}" ${state.focusScene === scene.id ? 'selected' : ''}>${scene.label}</option>`).join('')}
-          </select>
+          ${dropdownMarkup({ id: 'mixer-focus-scene', value: state.focusScene, options: SCENES.map((scene) => ({ value: scene.id, label: scene.label })), label: 'Focus scene', data: { setting: 'focusScene' } })}
         </label>
         <label class="mixer-field">Break scene
-          <select data-setting="breakScene" aria-label="Break scene">
-            ${SCENES.map((scene) => `<option value="${scene.id}" ${state.breakScene === scene.id ? 'selected' : ''}>${scene.label}</option>`).join('')}
-          </select>
+          ${dropdownMarkup({ id: 'mixer-break-scene', value: state.breakScene, options: SCENES.map((scene) => ({ value: scene.id, label: scene.label })), label: 'Break scene', data: { setting: 'breakScene' } })}
         </label>
       </div>
       <p class="mixer-hint">Space plays or pauses a scene. M mutes. Arrow keys adjust sliders.</p>
@@ -283,7 +276,7 @@ export function initSoundMixer() {
       closeSoundMixer();
       return;
     }
-    const typing = event.target.matches('input, select, textarea');
+    const typing = event.target.matches('input, select, textarea, dropdown-menu');
     if (!typing && event.key.toLowerCase() === 'm') {
       event.preventDefault();
       sound.toggle();
