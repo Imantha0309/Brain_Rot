@@ -14,6 +14,7 @@ import train from './routes/train.js';
 import notes from './routes/notes.js';
 import stats from './routes/stats.js';
 import settings from './routes/settings.js';
+import planner from './routes/planner.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, '..', 'public');
@@ -74,7 +75,7 @@ const limiter = rateLimit({
 });
 app.use('/api', limiter);
 
-app.use('/api', tasks, days, focus, train, notes, stats, settings);
+app.use('/api', tasks, days, focus, train, notes, stats, settings, planner);
 app.use('/api', notFound);
 
 app.use(express.static(publicDir, { maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0 }));

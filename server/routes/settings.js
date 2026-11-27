@@ -1,12 +1,21 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db.js';
+import { ApiError } from '../middleware/errors.js';
 import { validate } from '../middleware/validate.js';
 import { settingsPatch, importBody } from '../schemas.js';
+import { validateDayWindow } from '../../src/planner/engine.js';
 import { ensureProfile } from '../services/seed.js';
 import { earnedBadges } from '../services/badges.js';
 
 const router = Router();
+
+function assertWindow(start, end) {
+  const check = validateDayWindow(start, end);
+  if (!check.ok) {
+    throw new ApiError(422, 'day_window', check.message, { dayEnd: check.message });
+  }
+}
 
 function settingsView() {
   const row = db.prepare(`
@@ -21,6 +30,8 @@ function settingsView() {
     shortMin: row.short_min,
     longMin: row.long_min,
     timezone: row.timezone,
+    dayStart: row.day_start,
+    dayEnd: row.day_end,
   };
 }
 
@@ -66,22 +77,42 @@ function exportData() {
     badges: db.prepare('SELECT * FROM badges WHERE user_id = 1').all().map((row) => ({
       badgeId: row.badge_id, earnedOn: row.unlocked_on,
     })),
+    plannerAnswers: (() => {
+      const row = db.prepare('SELECT answers FROM planner_answers WHERE user_id = 1').get();
+      if (!row) return null;
+      try { return JSON.parse(row.answers || '{}'); } catch { return null; }
+    })(),
+    plans: db.prepare('SELECT * FROM plans WHERE user_id = 1 ORDER BY created_at DESC, id DESC LIMIT 10').all().map((row) => ({
+      id: row.id,
+      date: row.date,
+      answers: JSON.parse(row.answers || '{}'),
+      blocks: JSON.parse(row.blocks || '[]'),
+      reasons: JSON.parse(row.reasons || '[]'),
+      warnings: JSON.parse(row.warnings || '[]'),
+      createdAt: row.created_at,
+      appliedAt: row.applied_at,
+    })),
   };
 }
 
 const replaceData = db.transaction((data) => {
-  const tables = ['badges', 'goals', 'notes', 'train_entries', 'focus_sessions', 'completions', 'day_totals', 'tasks', 'settings', 'users'];
+  const tables = [
+    'badges', 'goals', 'notes', 'train_entries', 'focus_sessions', 'completions',
+    'day_totals', 'plan_snapshots', 'plans', 'planner_answers', 'tasks', 'settings', 'users',
+  ];
   for (const table of tables) db.prepare(`DELETE FROM ${table}`).run();
 
   const now = new Date().toISOString();
   const profile = data.profile;
   db.prepare('INSERT INTO users (id, name, seeded, created_at) VALUES (1, ?, 1, ?)').run(profile.name, now);
   db.prepare(`
-    INSERT INTO settings (user_id, theme, task_sound, timer_sound, focus_min, short_min, long_min, timezone)
-    VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO settings
+      (user_id, theme, task_sound, timer_sound, focus_min, short_min, long_min, timezone, day_start, day_end)
+    VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     profile.theme, Number(profile.taskSound), Number(profile.timerSound),
     profile.focusMin, profile.shortMin, profile.longMin, profile.timezone,
+    profile.dayStart, profile.dayEnd,
   );
 
   const insertTask = db.prepare(`
@@ -143,6 +174,27 @@ const replaceData = db.transaction((data) => {
   for (const row of data.badges) {
     insertBadge.run(String(row.badgeId), String(row.earnedOn ?? now));
   }
+
+  if (data.plannerAnswers) {
+    db.prepare(`
+      INSERT INTO planner_answers (user_id, answers, updated_at) VALUES (1, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET answers = excluded.answers, updated_at = excluded.updated_at
+    `).run(JSON.stringify(data.plannerAnswers), now);
+  }
+
+  const insertPlan = db.prepare(`
+    INSERT INTO plans
+      (id, user_id, date, answers, blocks, reasons, warnings, created_at, applied_at)
+    VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const plan of data.plans) {
+    insertPlan.run(
+      plan.id ?? null, String(plan.date),
+      JSON.stringify(plan.answers || {}), JSON.stringify(plan.blocks || []),
+      JSON.stringify(plan.reasons || []), JSON.stringify(plan.warnings || []),
+      String(plan.createdAt ?? now), plan.appliedAt ?? null,
+    );
+  }
 });
 
 router.get('/settings', (req, res) => {
@@ -160,7 +212,10 @@ router.patch('/settings', validate(settingsPatch), (req, res) => {
   const columns = {
     theme: 'theme', taskSound: 'task_sound', timerSound: 'timer_sound',
     focusMin: 'focus_min', shortMin: 'short_min', longMin: 'long_min', timezone: 'timezone',
+    dayStart: 'day_start', dayEnd: 'day_end',
   };
+  const current = db.prepare('SELECT day_start, day_end FROM settings WHERE user_id = 1').get();
+  assertWindow(input.dayStart ?? current.day_start, input.dayEnd ?? current.day_end);
   const updates = [];
   const values = [];
   for (const [key, column] of Object.entries(columns)) {
@@ -193,6 +248,7 @@ router.delete('/account', (req, res) => {
   db.exec(`
     DELETE FROM badges; DELETE FROM goals; DELETE FROM notes; DELETE FROM train_entries;
     DELETE FROM focus_sessions; DELETE FROM completions; DELETE FROM day_totals;
+    DELETE FROM plan_snapshots; DELETE FROM plans; DELETE FROM planner_answers;
     DELETE FROM tasks; DELETE FROM settings; DELETE FROM users;
   `);
   ensureProfile();

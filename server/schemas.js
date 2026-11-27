@@ -1,11 +1,53 @@
 import { z } from 'zod';
 import { isDate, isMonth } from './services/dates.js';
+import { CAREER_ANSWERS } from '../src/data/careerProfiles.js';
+import {
+  CHRONOTYPES,
+  FOCUS_HOURS,
+  GOALS,
+  OBSTACLES,
+  validateDayWindow,
+} from '../src/planner/engine.js';
 
 export const dateSchema = z.string().refine(isDate, 'Use a local date like 2026-11-27.');
 export const monthSchema = z.string().refine(isMonth, 'Use a month like 2026-11.');
 export const idSchema = z.coerce.number().int().positive();
 export const clientIdSchema = z.string().min(1).max(120).optional();
 export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use 24-hour time, like 13:00.');
+export const timeStepSchema = timeSchema.refine(
+  (value) => /:(00|15|30|45)$/.test(value),
+  'Use 15-minute steps, like 06:15.',
+);
+
+export const plannerAnswersSchema = z.object({
+  career: z.string().refine((value) => CAREER_ANSWERS.includes(value), 'Choose one of the eight paths.').default(CAREER_ANSWERS[0]),
+  chronotype: z.string().refine((value) => CHRONOTYPES.includes(value), 'Choose when you think best.').default(CHRONOTYPES[0]),
+  dayStart: timeStepSchema.default('06:00'),
+  dayEnd: timeStepSchema.default('22:00'),
+  focusHours: z.number().int().refine((value) => FOCUS_HOURS.includes(value), 'Choose 2 to 6 hours.').default(3),
+  obstacle: z.string().refine((value) => value === '' || OBSTACLES.includes(value), 'Choose one obstacle, or none.').default(''),
+  goals: z.array(z.string().refine((value) => GOALS.includes(value), 'Choose from the listed goals.')).max(2).default([]),
+  seed: z.number().int().min(1).max(2147483647).default(1),
+}).superRefine((value, ctx) => {
+  const check = validateDayWindow(value.dayStart, value.dayEnd);
+  if (!check.ok) ctx.addIssue({ code: 'custom', path: ['dayEnd'], message: check.message });
+});
+
+export const planBody = plannerAnswersSchema.extend({ date: dateSchema });
+export const planApplyBody = z.object({ date: dateSchema.optional() }).default({});
+export const paramsPlanId = z.object({ id: idSchema });
+
+const importRow = z.record(z.string(), z.unknown());
+export const planImportRow = z.object({
+  id: z.number().int().positive().optional(),
+  date: dateSchema,
+  answers: importRow,
+  blocks: z.array(importRow).max(100),
+  reasons: z.array(z.string().max(600)).max(200),
+  warnings: z.array(z.string().max(600)).max(200),
+  createdAt: z.string().max(40).optional(),
+  appliedAt: z.string().max(40).nullable().optional(),
+});
 
 export const taskBody = z.object({
   title: z.string().trim().min(1).max(120),
@@ -30,6 +72,8 @@ export const settingsPatch = z.object({
   shortMin: z.number().int().min(1).max(60).optional(),
   longMin: z.number().int().min(1).max(90).optional(),
   timezone: z.string().trim().min(1).max(80).optional(),
+  dayStart: timeStepSchema.optional(),
+  dayEnd: timeStepSchema.optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Nothing to save.');
 
 export const paramsDate = z.object({ date: dateSchema });
@@ -68,8 +112,6 @@ export const noteBody = z.object({
   clientId: clientIdSchema,
 });
 
-const importRow = z.record(z.string(), z.unknown());
-
 export const importBody = z.object({
   version: z.literal(1),
   profile: z.object({
@@ -81,6 +123,8 @@ export const importBody = z.object({
     shortMin: z.number().int().min(1).max(60).default(5),
     longMin: z.number().int().min(1).max(90).default(15),
     timezone: z.string().trim().max(80).default('local'),
+    dayStart: timeStepSchema.default('06:00'),
+    dayEnd: timeStepSchema.default('22:00'),
   }),
   tasks: z.array(importRow).max(500),
   completions: z.array(importRow).max(20000),
@@ -90,4 +134,6 @@ export const importBody = z.object({
   goals: z.array(importRow).max(20000),
   notes: z.array(importRow).max(20000),
   badges: z.array(importRow).max(100),
+  plannerAnswers: plannerAnswersSchema.optional(),
+  plans: z.array(planImportRow).max(10).default([]),
 });
