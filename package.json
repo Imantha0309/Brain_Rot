@@ -12,6 +12,7 @@
     "test": "vitest run",
     "check:copy": "node scripts/check-copy.mjs",
     "check:bubbles": "node scripts/check-bubbles.mjs",
+    "check:planner": "node scripts/check-planner.mjs",
     "check:loading": "node scripts/check-loading-music.mjs"
   },
   "dependencies": {
