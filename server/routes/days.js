@@ -1,15 +1,15 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { validate } from '../middleware/validate.js';
-import { dateSchema, idSchema, monthSchema, paramsDate } from '../schemas.js';
+import { dateSchema, monthSchema, paramsDate, paramsTask } from '../schemas.js';
 import { z } from 'zod';
-import { ensureDay, getDay, getMonth } from '../services/days.js';
+import { ensureDay, getDay, getMonth, getOverride } from '../services/days.js';
 import { evaluateBadges } from '../services/badges.js';
 
 const router = Router();
 
 const monthQuery = z.object({ month: monthSchema });
-const dayTask = z.object({ date: dateSchema, taskId: idSchema });
+const dayTask = z.object({ date: dateSchema, taskId: paramsTask.shape.taskId });
 
 router.get('/days', validate(monthQuery, 'query'), (req, res) => {
   res.json(getMonth(req.query.month));
@@ -20,12 +20,23 @@ router.get('/days/:date', validate(paramsDate, 'params'), (req, res) => {
   res.json(getDay(req.params.date));
 });
 
+router.get('/days/:date/override', validate(paramsDate, 'params'), (req, res) => {
+  res.json(getOverride(req.params.date));
+});
+
 router.put('/days/:date/completions/:taskId', validate(dayTask, 'params'), (req, res) => {
   const { date, taskId } = req.params;
-  const task = db.prepare('SELECT title, duration_min, category FROM tasks WHERE id = ? AND user_id = 1').get(Number(taskId));
-  if (!task) {
+  const id = Number(taskId);
+  const task = db.prepare('SELECT title, duration_min, category FROM tasks WHERE id = ? AND user_id = 1').get(id);
+  const block = task || (getOverride(date) || []).find((row) => Number(row.id) === id);
+  if (!block) {
     return res.status(404).json({ error: { code: 'not_found', message: 'That block is gone.' } });
   }
+  const meta = {
+    title: block.title || block.name,
+    duration_min: block.durationMin ?? block.duration_min,
+    category: block.category,
+  };
 
   ensureDay(date);
   db.prepare(`
@@ -33,8 +44,8 @@ router.put('/days/:date/completions/:taskId', validate(dayTask, 'params'), (req,
       (user_id, task_id, date, completed_at, task_title, duration_min, category)
     VALUES (1, ?, ?, ?, ?, ?, ?)
   `).run(
-    Number(taskId), date, new Date().toISOString(),
-    task.title, task.duration_min, task.category,
+    id, date, new Date().toISOString(),
+    meta.title, meta.duration_min, meta.category,
   );
 
   const day = getDay(date);

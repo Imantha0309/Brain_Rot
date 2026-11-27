@@ -34,7 +34,12 @@ export const plannerAnswersSchema = z.object({
 });
 
 export const planBody = plannerAnswersSchema.extend({ date: dateSchema });
-export const planApplyBody = z.object({ date: dateSchema.optional() }).default({});
+export const planApplyBody = z.object({
+  date: dateSchema.optional(),
+  mode: z.enum(['full', 'fill', 'today']).default('full'),
+  keepTicks: z.boolean().default(false),
+}).default({});
+export const planUndoBody = z.object({ date: dateSchema.optional() }).default({});
 export const paramsPlanId = z.object({ id: idSchema });
 
 const importRow = z.record(z.string(), z.unknown());
@@ -47,6 +52,15 @@ export const planImportRow = z.object({
   warnings: z.array(z.string().max(600)).max(200),
   createdAt: z.string().max(40).optional(),
   appliedAt: z.string().max(40).nullable().optional(),
+  mode: z.enum(['full', 'fill', 'today']).optional(),
+  keepTicks: z.boolean().optional(),
+});
+
+export const dayOverrideImportRow = z.object({
+  date: dateSchema,
+  blocks: z.array(importRow).max(100),
+  createdAt: z.string().max(40).optional(),
+  updatedAt: z.string().max(40).optional(),
 });
 
 export const taskBody = z.object({
@@ -76,8 +90,9 @@ export const settingsPatch = z.object({
   dayEnd: timeStepSchema.optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Nothing to save.');
 
+export const dayTaskIdSchema = z.coerce.number().int().refine((value) => value !== 0, 'Use a block id.');
 export const paramsDate = z.object({ date: dateSchema });
-export const paramsTask = z.object({ taskId: idSchema });
+export const paramsTask = z.object({ taskId: dayTaskIdSchema });
 export const paramsId = z.object({ id: idSchema });
 export const paramsKind = z.object({
   date: dateSchema,
@@ -134,6 +149,7 @@ export const importBody = z.object({
   goals: z.array(importRow).max(20000),
   notes: z.array(importRow).max(20000),
   badges: z.array(importRow).max(100),
-  plannerAnswers: plannerAnswersSchema.optional(),
+  plannerAnswers: plannerAnswersSchema.nullable().optional(),
   plans: z.array(planImportRow).max(10).default([]),
+  dayOverrides: z.array(dayOverrideImportRow).max(400).default([]),
 });

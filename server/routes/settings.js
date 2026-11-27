@@ -92,13 +92,19 @@ function exportData() {
       createdAt: row.created_at,
       appliedAt: row.applied_at,
     })),
+    dayOverrides: db.prepare('SELECT * FROM day_overrides WHERE user_id = 1 ORDER BY date').all().map((row) => ({
+      date: row.date,
+      blocks: JSON.parse(row.blocks || '[]'),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
   };
 }
 
 const replaceData = db.transaction((data) => {
   const tables = [
     'badges', 'goals', 'notes', 'train_entries', 'focus_sessions', 'completions',
-    'day_totals', 'plan_snapshots', 'plans', 'planner_answers', 'tasks', 'settings', 'users',
+    'day_totals', 'day_overrides', 'plan_snapshots', 'plans', 'planner_answers', 'tasks', 'settings', 'users',
   ];
   for (const table of tables) db.prepare(`DELETE FROM ${table}`).run();
 
@@ -195,6 +201,17 @@ const replaceData = db.transaction((data) => {
       String(plan.createdAt ?? now), plan.appliedAt ?? null,
     );
   }
+
+  const insertOverride = db.prepare(`
+    INSERT INTO day_overrides (user_id, date, blocks, created_at, updated_at)
+    VALUES (1, ?, ?, ?, ?)
+  `);
+  for (const override of data.dayOverrides) {
+    insertOverride.run(
+      String(override.date), JSON.stringify(override.blocks || []),
+      String(override.createdAt ?? now), String(override.updatedAt ?? now),
+    );
+  }
 });
 
 router.get('/settings', (req, res) => {
@@ -248,7 +265,7 @@ router.delete('/account', (req, res) => {
   db.exec(`
     DELETE FROM badges; DELETE FROM goals; DELETE FROM notes; DELETE FROM train_entries;
     DELETE FROM focus_sessions; DELETE FROM completions; DELETE FROM day_totals;
-    DELETE FROM plan_snapshots; DELETE FROM plans; DELETE FROM planner_answers;
+    DELETE FROM day_overrides; DELETE FROM plan_snapshots; DELETE FROM plans; DELETE FROM planner_answers;
     DELETE FROM tasks; DELETE FROM settings; DELETE FROM users;
   `);
   ensureProfile();

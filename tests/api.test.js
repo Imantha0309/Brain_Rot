@@ -18,7 +18,7 @@ beforeEach(() => {
   db.exec(`
     DELETE FROM badges; DELETE FROM goals; DELETE FROM notes; DELETE FROM train_entries;
     DELETE FROM focus_sessions; DELETE FROM completions; DELETE FROM day_totals;
-    DELETE FROM plan_snapshots; DELETE FROM plans; DELETE FROM planner_answers;
+    DELETE FROM day_overrides; DELETE FROM plan_snapshots; DELETE FROM plans; DELETE FROM planner_answers;
     DELETE FROM tasks; DELETE FROM settings; DELETE FROM users;
   `);
   ensureProfile();
@@ -207,5 +207,140 @@ describe('planner plans', () => {
     const plans = await request(app).get('/api/plans').expect(200);
     expect(answers.body).toEqual(plannerAnswers);
     expect(plans.body).toHaveLength(1);
+  });
+});
+
+function overlaps(tasks) {
+  const minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+  const rows = [...tasks]
+    .filter((task) => !/sleep/i.test(task.title))
+    .map((task) => ({ start: minutes(task.startTime), end: minutes(task.startTime) + task.durationMin }))
+    .sort((a, b) => a.start - b.start);
+  return rows.some((row, index) => index > 0 && row.start < rows[index - 1].end);
+}
+
+async function createPlan(seed = 1, date = '2026-11-27') {
+  const created = await request(app)
+    .post('/api/plans')
+    .send({ ...plannerAnswers, seed, date })
+    .expect(201);
+  return created.body;
+}
+
+describe('planner generation modes', () => {
+  it('validates mode and keeps matching ticks on a full replace', async () => {
+    const plan = await createPlan();
+    const invalid = await request(app)
+      .post(`/api/plans/${plan.id}/apply`)
+      .send({ mode: 'everything' })
+      .expect(422);
+    expect(invalid.body.error.code).toBe('validation_error');
+
+    const target = plan.blocks.find((block) => block.kind !== 'sleep' && block.kind !== 'close');
+    const created = await request(app).post('/api/tasks').send({
+      title: target.title,
+      startTime: target.startTime,
+      durationMin: target.durationMin,
+      category: target.category,
+      art: target.art,
+      description: 'A block with a tick to keep.',
+    }).expect(201);
+    await request(app).put(`/api/days/2026-11-27/completions/${created.body.id}`).expect(200);
+
+    const applied = await request(app)
+      .post(`/api/plans/${plan.id}/apply`)
+      .send({ mode: 'full', keepTicks: true, date: '2026-11-27' })
+      .expect(200);
+    expect(applied.body.mode).toBe('full');
+    expect(applied.body.tasks).toHaveLength(plan.blocks.length);
+    expect(overlaps(applied.body.tasks)).toBe(false);
+
+    const stillTicked = applied.body.tasks.find(
+      (task) => task.title === target.title && task.startTime === target.startTime,
+    );
+    expect(stillTicked).toBeTruthy();
+    const day = await request(app).get('/api/days/2026-11-27').expect(200);
+    expect(day.body.completed).toBe(1);
+
+    const undone = await request(app).post(`/api/plans/${plan.id}/undo`).expect(200);
+    expect(undone.body.tasks).toHaveLength(18);
+    const restored = await request(app).get('/api/days/2026-11-27').expect(200);
+    expect(restored.body.completed).toBe(1);
+  });
+
+  it('fills gaps without moving or deleting existing blocks', async () => {
+    const before = await request(app).get('/api/tasks').expect(200);
+    for (const task of before.body.slice(3)) {
+      await request(app).delete(`/api/tasks/${task.id}`).expect(200);
+    }
+    const original = before.body.slice(0, 3)
+      .map((task) => ({ id: task.id, title: task.title, startTime: task.startTime }));
+    const plan = await createPlan(2);
+
+    const applied = await request(app)
+      .post(`/api/plans/${plan.id}/apply`)
+      .send({ mode: 'fill', date: '2026-11-27' })
+      .expect(200);
+    expect(applied.body.mode).toBe('fill');
+    expect(applied.body.appliedCount).toBeGreaterThan(0);
+    original.forEach((task) => {
+      const after = applied.body.tasks.find((row) => row.id === task.id);
+      expect(after).toMatchObject({ title: task.title, startTime: task.startTime });
+    });
+    expect(overlaps(applied.body.tasks)).toBe(false);
+
+    const undone = await request(app).post(`/api/plans/${plan.id}/undo`).expect(200);
+    expect(undone.body.tasks).toHaveLength(3);
+  });
+
+  it('applies today only as a date override and leaves other days alone', async () => {
+    const before = await request(app).get('/api/tasks').expect(200);
+    const past = await request(app).get('/api/days/2026-11-26').expect(200);
+    expect(past.body.total).toBe(17);
+
+    const plan = await createPlan(3);
+    const applied = await request(app)
+      .post(`/api/plans/${plan.id}/apply`)
+      .send({ mode: 'today', date: '2026-11-27' })
+      .expect(200);
+    expect(applied.body.mode).toBe('today');
+    expect(applied.body.override).toHaveLength(plan.blocks.length);
+    expect(applied.body.tasks.some((task) => task.id < 0)).toBe(true);
+    expect(overlaps(applied.body.tasks)).toBe(false);
+
+    const globalAfter = await request(app).get('/api/tasks').expect(200);
+    expect(globalAfter.body).toHaveLength(before.body.length);
+    const override = await request(app).get('/api/days/2026-11-27/override').expect(200);
+    expect(override.body).toHaveLength(plan.blocks.length);
+    const today = await request(app).get('/api/days/2026-11-27').expect(200);
+    expect(today.body.total).toBe(plan.blocks.length);
+    const pastAfter = await request(app).get('/api/days/2026-11-26').expect(200);
+    expect(pastAfter.body.total).toBe(17);
+
+    const first = applied.body.tasks[0];
+    await request(app).put(`/api/days/2026-11-27/completions/${first.id}`).expect(200);
+    const ticked = await request(app).get('/api/days/2026-11-27').expect(200);
+    expect(ticked.body.completed).toBe(1);
+
+    const undone = await request(app).post(`/api/plans/${plan.id}/undo`).expect(200);
+    expect(undone.body.override).toBeNull();
+    const emptyOverride = await request(app).get('/api/days/2026-11-27/override').expect(200);
+    expect(emptyOverride.body).toBeNull();
+    const cleared = await request(app).get('/api/days/2026-11-27').expect(200);
+    expect(cleared.body.completed).toBe(0);
+  });
+
+  it('includes day overrides in backup and restore', async () => {
+    const plan = await createPlan(4);
+    await request(app)
+      .post(`/api/plans/${plan.id}/apply`)
+      .send({ mode: 'today', date: '2026-11-27' })
+      .expect(200);
+    const backup = await request(app).get('/api/export').expect(200);
+    expect(backup.body.dayOverrides).toHaveLength(1);
+
+    await request(app).post('/api/import').send(backup.body).expect(200);
+    const override = await request(app).get('/api/days/2026-11-27/override').expect(200);
+    expect(override.body).toHaveLength(plan.blocks.length);
   });
 });
