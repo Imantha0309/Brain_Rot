@@ -61,7 +61,8 @@ export const SOUND_PREF_DEFAULTS = Object.freeze({
   focusAuto: false,
   focusScene: 'brown',
   breakScene: 'pad',
-  layers: [],
+  // A calm generated pad is always playing after the first user gesture.
+  layers: [{ id: 'sanctuary', volume: 0.28 }],
 });
 
 // Local ambient files are opt-in here. An empty map means every scene is

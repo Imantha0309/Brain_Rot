@@ -14,4 +14,5 @@ export const SCENES = Object.freeze([
   { id: 'pad', label: 'Calm pad', icon: 'music', visual: 'none' },
   { id: 'bowls', label: 'Singing bowls', icon: 'bell', visual: 'none' },
   { id: 'focus-tone', label: 'Focus tone', icon: 'circle-dot', visual: 'none' },
+  { id: 'sanctuary', label: 'Sanctuary pad', icon: 'sparkles', visual: 'night' },
 ]);

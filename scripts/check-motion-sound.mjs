@@ -106,6 +106,10 @@ await page.waitForTimeout(300);
 const tableIndex = await page.locator('.sidebar .nav-indicator').evaluate((node) => node.style.getPropertyValue('--active-index'));
 check('nav indicator follows active route', homeIndex === '0' && tableIndex === '1', `${homeIndex} -> ${tableIndex}`);
 check('audio context starts after gesture', await page.evaluate(() => window.__audioContexts > 0));
+check('sanctuary pad plays after the first gesture', await page.evaluate(async () => {
+  const state = (await import('/js/sound-manager.js')).getState();
+  return state.engine.playing && state.engine.layers.some((layer) => layer.id === 'sanctuary' && layer.playing);
+}));
 
 await page.goto(`${base}/#/stats`, { waitUntil: 'networkidle' });
 await page.waitForTimeout(350);
@@ -114,6 +118,10 @@ const barsAnimated = await page.evaluate(() => {
   return bars.length > 0 && bars.every((node) => node.style.transform === `scaleY(${node.dataset.progressScale})`);
 });
 check('progress bars use compositor transforms', barsAnimated);
+check('sanctuary keeps playing across routes', await page.evaluate(async () => {
+  const state = (await import('/js/sound-manager.js')).getState();
+  return state.engine.playing && state.engine.layers.some((layer) => layer.id === 'sanctuary' && layer.playing);
+}));
 
 const topbarToggle = page.locator('.topbar [data-action="sound-toggle"]');
 await topbarToggle.click();
@@ -200,7 +208,7 @@ await page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
 await page.locator('.sidebar .nav-sound').focus();
 await page.keyboard.press('ArrowDown');
 await page.waitForSelector('#soundscape-mixer:not([hidden])');
-check('mixer lists 13 generated scenes', await page.locator('#soundscape-mixer .scene-button').count() === 13);
+check('mixer lists 14 generated scenes', await page.locator('#soundscape-mixer .scene-button').count() === 14);
 check('mixer explains that nothing is downloaded',
   (await page.locator('.mixer-note').textContent()).includes('generated in your browser'));
 check('mixer has a polite live region', await page.locator('#soundscape-mixer [aria-live="polite"]').count() === 1);
@@ -218,10 +226,10 @@ const offTheme = (await readSoundState(page)).theme;
 await page.locator('[data-theme="soft"]').click();
 check('sound themes switch without reload', crispTheme === 'crisp' && offTheme === 'off'
   && (await readSoundState(page)).theme === 'soft' && page.url().endsWith('#/home'));
-check('all 13 scenes start and loop', await page.evaluate(async () => {
+check('all 14 scenes start and loop', await page.evaluate(async () => {
   const sound = await import('/js/sound-manager.js');
   const ids = ['rain', 'storm', 'forest', 'ocean', 'fireplace', 'cafe', 'crickets',
-    'wind', 'brown', 'pink', 'pad', 'bowls', 'focus-tone'];
+    'wind', 'brown', 'pink', 'pad', 'bowls', 'focus-tone', 'sanctuary'];
   return ids.every((id) => {
     sound.setLayers([{ id, volume: 0.5 }]);
     const state = sound.getState();
@@ -344,9 +352,11 @@ await eveningSession.page.goto(`${base}/#/home`, { waitUntil: 'domcontentloaded'
 await eveningSession.page.waitForSelector('#main .panel');
 await eveningSession.page.locator('.sidebar .nav-sound').focus();
 await eveningSession.page.keyboard.press('ArrowDown');
+const eveningState = await readSoundState(eveningSession.page);
 check('evening preselects fireplace without playing it',
   await eveningSession.page.locator('[data-scene="fireplace"].is-suggested').count() === 1
-  && (await readSoundState(eveningSession.page)).layers.length === 0);
+  && eveningState.layers.some((layer) => layer.id === 'sanctuary')
+  && eveningState.layers.every((layer) => layer.id !== 'fireplace'));
 check('no console errors with evening preselection', eveningSession.errors.length === 0, eveningSession.errors.join(' | '));
 await eveningSession.context.close();
 

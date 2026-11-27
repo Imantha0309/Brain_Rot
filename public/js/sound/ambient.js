@@ -677,6 +677,7 @@ export class Soundscape {
       case 'pad': return this._scenePad(layer);
       case 'bowls': return this._sceneBowls(layer);
       case 'focus-tone': return this._sceneFocusTone(layer);
+      case 'sanctuary': return this._sceneSanctuary(layer);
       default: return undefined;
     }
   }
@@ -995,6 +996,78 @@ export class Soundscape {
           );
           oscillator.frequency.exponentialRampToValueAtTime(chords[chord][index], now + 3.5);
         } catch { /* audio is optional */ }
+      });
+    });
+  }
+
+  // A calm, cinematic bed: warm choir-like chords over a soft airy floor with
+  // sparse high shimmers. Entirely synthesised, with no external audio.
+  _sceneSanctuary(layer) {
+    const chords = [
+      [130.81, 196.00, 261.63, 329.63, 392.00],
+      [110.00, 164.81, 220.00, 277.18, 329.63],
+      [98.00, 146.83, 196.00, 246.94, 293.66],
+      [87.31, 130.81, 174.61, 220.00, 261.63],
+    ];
+    const air = this._filter(layer, 'lowpass', 640, 0.6);
+    const airGain = this._gain(layer, 0.07);
+    air.connect(airGain);
+    airGain.connect(layer.gain);
+    const airBed = this._noiseBed(layer, 'pink');
+    if (airBed) airBed.connect(air);
+
+    const choir = this._filter(layer, 'lowpass', 1100, 0.7);
+    const choirGain = this._gain(layer, 0.16);
+    choir.connect(choirGain);
+    choirGain.connect(layer.gain);
+    if (this.reverbSend) {
+      const send = this._gain(layer, 0.28);
+      choir.connect(send);
+      try { send.connect(this.reverbSend); } catch { /* send is optional */ }
+    }
+
+    const voices = chords[0].map((frequency, index) => {
+      const oscillator = this._node(layer, this.context.createOscillator());
+      oscillator.type = index === 0 || index === 4 ? 'sine' : 'triangle';
+      oscillator.frequency.value = frequency;
+      oscillator.detune.value = between(-6, 6);
+      const level = this._gain(layer, index === 0 ? 0.026 : 0.018);
+      oscillator.connect(level);
+      level.connect(choir);
+      this._startSource(layer, oscillator);
+      return oscillator;
+    });
+
+    this._lfo(layer, 0.024, 180, choir.frequency);
+    this._drift(layer, choir.frequency, 780, 1250);
+    this._drift(layer, airGain.gain, 0.05, 0.085);
+
+    let chord = 0;
+    this._every(layer, 32000, 44000, () => {
+      chord = (chord + 1) % chords.length;
+      const now = this.context.currentTime;
+      voices.forEach((oscillator, index) => {
+        try {
+          oscillator.frequency.cancelScheduledValues(now);
+          oscillator.frequency.setValueAtTime(
+            Number.isFinite(oscillator.frequency.value) ? oscillator.frequency.value : chords[chord][index],
+            now,
+          );
+          oscillator.frequency.exponentialRampToValueAtTime(chords[chord][index], now + 5);
+        } catch { /* audio is optional */ }
+      });
+    });
+
+    const shimmerNotes = [523.25, 587.33, 659.25, 783.99, 880.00];
+    this._every(layer, 14000, 28000, () => {
+      this._tone(layer, {
+        frequency: shimmerNotes[betweenInt(0, shimmerNotes.length - 1)],
+        duration: between(4.5, 7.5),
+        volume: between(0.01, 0.018),
+        attack: between(0.8, 1.6),
+        detune: between(-5, 5),
+        filter: 'lowpass',
+        filterFrequency: 3200,
       });
     });
   }

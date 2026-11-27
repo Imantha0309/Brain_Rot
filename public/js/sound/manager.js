@@ -5,6 +5,7 @@ import {
 import { createSynth } from './synth.js';
 import { createSoftSynth } from './soft-synth.js';
 import { Soundscape } from './ambient.js';
+import { SCENES } from './scenes.js';
 
 const KEYS = Object.freeze({
   enabled: 'brain-upgrade:sound-enabled',
@@ -28,10 +29,7 @@ const RATE_MS = 60;
 const MAX_VOICES = 24;
 const DUCK_KEYS = new Set(['timer-end', 'toast', 'badge', 'perfect-day']);
 const THEMES = new Set(Object.values(SOUND_THEMES));
-const SCENE_IDS = new Set([
-  'rain', 'storm', 'forest', 'ocean', 'fireplace', 'cafe', 'crickets',
-  'wind', 'brown', 'pink', 'pad', 'bowls', 'focus-tone',
-]);
+const SCENE_IDS = new Set(SCENES.map((scene) => scene.id));
 
 const lastPlayed = new Map();
 const activeVoices = new Set();
@@ -69,8 +67,11 @@ function readLayers() {
   let raw = stored(KEYS.layers);
   if (raw === null) {
     const legacy = stored(KEYS.legacyChoice);
-    if (legacy && legacy !== 'none' && SCENE_IDS.has(legacy)) {
-      raw = JSON.stringify([{ id: legacy, volume: 0.6 }]);
+    if (legacy !== null) {
+      raw = legacy !== 'none' && SCENE_IDS.has(legacy)
+        ? JSON.stringify([{ id: legacy, volume: 0.6 }]) : '[]';
+    } else {
+      raw = JSON.stringify(SOUND_PREF_DEFAULTS.layers);
     }
   }
   if (!raw) return [];
@@ -460,6 +461,10 @@ function wake() {
 function syncAmbient(immediate = false) {
   if (!soundscape) return;
   soundscape.setMasterVolume(prefs.ambientVolume / 100);
+  if (sleepStopped) {
+    updateVisual();
+    return;
+  }
   if (!ambientAllowed()) {
     soundscape.stopAll({ fade: immediate ? 0 : undefined });
     updateVisual();
@@ -475,7 +480,7 @@ function visualSceneFor(layers) {
   if (ids.includes('fireplace')) return 'fireplace';
   if (ids.includes('ocean')) return 'ocean';
   if (ids.includes('forest')) return 'forest';
-  if (ids.includes('crickets')) return 'night';
+  if (ids.includes('crickets') || ids.includes('sanctuary')) return 'night';
   return '';
 }
 
