@@ -20,6 +20,8 @@ async function go(route) {
 await go('home');
 results.push({ check: 'one Open plan button', pass: await page.locator('[data-action="open-plan"]').count() === 1 });
 results.push({ check: 'hero figure has no face dots', pass: await page.locator('.hero-figure circle').count() === 0 });
+results.push({ check: 'nav rail speaker sits in footer', pass: await page.locator('.sidebar .nav-footer .nav-sound[data-action="sound-toggle"]').count() === 1 });
+results.push({ check: 'toast stack is a live region', pass: await page.locator('#toast.toast-stack[role="status"][aria-live="polite"]').count() === 1 });
 
 await go('train');
 results.push({ check: 'one exercise open initially', pass: await page.locator('.exercise-toggle[aria-expanded="true"]').count() === 1 });
@@ -35,8 +37,8 @@ results.push({
 });
 
 await go('focus');
-await page.locator('[data-phase="short"]').click();
-results.push({ check: 'short tab active', pass: await page.locator('[data-phase="short"]').getAttribute('aria-selected') === 'true' });
+await page.locator('.timer-tab[data-phase="short"]').click();
+results.push({ check: 'short tab active', pass: await page.locator('.timer-tab[data-phase="short"]').getAttribute('aria-selected') === 'true' });
 results.push({ check: 'short tab shows 05:00', pass: await page.locator('.timer-digits').textContent() === '05:00' });
 results.push({
   check: 'digits centred in ring',
@@ -53,6 +55,23 @@ await go('calendar');
 results.push({ check: 'calendar legend present', pass: await page.locator('.calendar-legend span').count() === 5 });
 results.push({ check: 'trailing blanks complete the last week', pass: await page.locator('.calendar-cell.blank').count() > 0 });
 results.push({ check: 'no dash placeholders', pass: await page.locator('.day-progress').count() === 0 });
+
+await go('settings');
+results.push({
+  check: 'settings mirrors sound and motion controls',
+  pass: await page.evaluate(() => [
+    '[name="soundEnabled"]', '#sound-volume', '[name="sfxEnabled"]', '[name="ambientEnabled"]',
+    '#sound-ambience', '[name="ambientMotion"]', '[name="calmFocus"]',
+  ].every((selector) => document.querySelector(selector))),
+});
+
+await go('home');
+const labelBefore = await page.locator('.sidebar .nav-sound').getAttribute('aria-label');
+await page.locator('.sidebar .nav-sound').focus();
+await page.keyboard.press('Enter');
+const railLabel = await page.locator('.sidebar .nav-sound').getAttribute('aria-label');
+const topbarLabel = await page.locator('.topbar .sound-toggle').getAttribute('aria-label');
+results.push({ check: 'keyboard toggles sound in both controls', pass: railLabel !== labelBefore && railLabel === topbarLabel });
 
 console.log(JSON.stringify(results, null, 2));
 await browser.close();

@@ -456,7 +456,7 @@ html[data-theme='dark'] .level-high { background: var(--teal-deep); }
 .week-strip .eyebrow { margin-bottom: var(--space-2); }
 .week-bars { display: flex; align-items: end; gap: var(--space-1); height: 180px; }
 .week-bar { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: var(--space-1); }
-.week-bar span { width: 100%; max-width: 32px; border-radius: 10px 10px 4px 4px; background: var(--teal); min-height: 4px; }
+.week-bar span { width: 100%; max-width: 32px; flex: 1; min-height: 4px; border-radius: 10px 10px 4px 4px; background: var(--teal); transform: scaleY(0); transform-origin: bottom; }
 .week-bar small { font-size: 11px; color: var(--muted); }
 
 .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); margin-bottom: var(--space-3); }
@@ -475,7 +475,7 @@ html[data-theme='dark'] .level-high { background: var(--teal-deep); }
 .fact span { font-size: 11px; color: var(--muted); }
 
 .detail-progress { height: 6px; border-radius: 999px; background: var(--paper-2); overflow: hidden; margin-bottom: var(--space-3); }
-.detail-progress span { display: block; height: 100%; border-radius: inherit; background: var(--teal); transition: width var(--motion-slow) var(--ease-out); }
+.detail-progress span { display: block; height: 100%; border-radius: inherit; background: var(--teal); transition: transform var(--motion-slow) var(--ease-out); }
 .day-list { display: grid; gap: var(--space-1); }
 .day-item {
   display: flex;
@@ -549,7 +549,7 @@ html[data-theme='dark'] .level-high { background: var(--teal-deep); }
 .summary-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
 .summary-bar .section-title { margin: 0; }
 .summary-progress { width: min(320px, 40vw); height: 6px; border-radius: 999px; background: var(--paper-2); overflow: hidden; }
-.summary-progress span { display: block; height: 100%; border-radius: inherit; background: var(--teal); transition: width var(--motion-slow) var(--ease-out); }
+.summary-progress span { display: block; height: 100%; border-radius: inherit; background: var(--teal); transition: transform var(--motion-slow) var(--ease-out); }
 .exercise-list { display: grid; gap: var(--space-2); }
 .exercise {
   border-radius: 24px;
@@ -594,7 +594,7 @@ html[data-theme='dark'] .level-high { background: var(--teal-deep); }
 .metric-table td:last-child { font-family: var(--display); font-size: 28px; line-height: .95; letter-spacing: .01em; }
 .chart { display: flex; align-items: end; gap: var(--space-1); height: 240px; padding-top: var(--space-2); }
 .bar { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); height: 100%; justify-content: flex-end; }
-.bar span { width: 100%; max-width: 36px; border-radius: 10px 10px 4px 4px; background: var(--teal); min-height: 4px; transition: height var(--motion-slow) var(--ease-out); }
+.bar span { width: 100%; max-width: 36px; flex: 1; min-height: 4px; border-radius: 10px 10px 4px 4px; background: var(--teal); transform: scaleY(0); transform-origin: bottom; transition: transform var(--motion-slow) var(--ease-out); }
 .bar small { font-size: 11px; color: var(--muted); }
 .bar.accent span { background: var(--accent); }
 

@@ -12,7 +12,11 @@ import { icon, taskIcon } from './icons.js';
 import { renderCalendar } from './calendar.js';
 import { renderFocus } from './timer.js';
 import { renderTrain } from './train.js';
-import { animateProgress, playViewEnter, tweenNumber } from './motion.js';
+import {
+  animateProgress, animateScaleProgress, burstConfetti, flashClass, flipDigit,
+  initPointerEffects, playViewEnter, tweenNumber,
+} from './motion.js';
+import { getAmbientState, initAmbient, setAmbientMotion, setCalmFocus } from './ambient.js';
 import * as sound from './sound-manager.js';
 
 const state = createState();
@@ -38,10 +42,14 @@ let editingTaskId = null;
 let addingTask = false;
 let deleteAskId = null;
 let resetAsk = false;
-let toastTimer = null;
 let lastRenderedPath = null;
 let flashTickId = null;
 let flashTrainId = null;
+let celebrateProgress = false;
+let removingTaskId = null;
+let calendarSlideDir = '';
+let longPressTimer = null;
+let longPressOpened = false;
 
 function currentRoute() {
   const raw = location.hash.replace(/^#/, '') || '/home';
@@ -50,15 +58,25 @@ function currentRoute() {
 }
 
 function toast(message, kind = '') {
-  clearTimeout(toastTimer);
-  el.toast.textContent = message;
-  el.toast.className = `toast show ${kind}`;
-  toastTimer = setTimeout(() => { el.toast.className = 'toast'; }, 4200);
+  const item = document.createElement('div');
+  item.className = `toast ${kind}`.trim();
+  item.textContent = message;
+  el.toast.append(item);
+  while (el.toast.children.length > 3) el.toast.firstElementChild.remove();
+  requestAnimationFrame(() => item.classList.add('show'));
+  sound.play(kind === 'error' ? 'error' : 'toast');
+  setTimeout(() => {
+    item.classList.remove('show');
+    setTimeout(() => item.remove(), 220);
+  }, 4200);
 }
 
 function announceBadges(badges = []) {
   badges.forEach((badge, index) => {
-    setTimeout(() => toast(`${badge.label}. ${badge.note}`, 'badge'), index * 1100);
+    setTimeout(() => {
+      toast(`${badge.label}. ${badge.note}`, 'badge');
+      sound.play(/streak/i.test(badge.label || '') ? 'streak' : 'badge');
+    }, index * 1100);
   });
 }
 
@@ -66,7 +84,7 @@ function friendly(error) {
   if (error.code === 'offline' || error.code === 'network' || error.code === 'timeout') {
     toast('Server is away. Today still works from this browser.');
   } else {
-    toast(error.message || 'That did not work. Try again.');
+    toast(error.message || 'That did not work. Try again.', 'error');
   }
 }
 
@@ -134,19 +152,102 @@ function renderNav() {
   const activeIndex = NAV.findIndex((item) => path === item.path);
   const links = NAV.map((item) => `
     <a class="nav-icon ${path === item.path ? 'active' : ''}" href="#${item.path}"
+      data-nav-icon="${item.icon}" data-tooltip="${item.label}"
       aria-label="${item.label}" title="${item.label}" ${path === item.path ? 'aria-current="page"' : ''}>
       ${icon(item.icon, 20)}
     </a>`).join('');
-  const avatar = `<a class="nav-avatar" href="#/settings" aria-label="Settings" title="Settings">${icon('settings', 20)}</a>`;
+  const avatar = `<a class="nav-avatar" href="#/settings" data-tooltip="Settings" aria-label="Settings" title="Settings">${icon('settings', 20)}</a>`;
+  const label = sound.isEnabled() ? 'Mute sound' : 'Unmute sound';
+  const speaker = `
+    <button class="nav-icon nav-sound" type="button" data-action="sound-toggle" data-tooltip="${label}"
+      aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false">
+      ${icon(sound.isEnabled() ? 'volume-2' : 'volume-x', 20)}
+      <span class="equaliser" aria-hidden="true"><i></i><i></i><i></i></span>
+    </button>`;
 
   [el.sidebar, el.bottom].forEach((container) => {
     if (!container.querySelector('.nav-links')) {
       container.insertAdjacentHTML('afterbegin', '<span class="nav-indicator" aria-hidden="true"></span><span class="nav-links"></span>');
     }
-    container.querySelector('.nav-links').innerHTML = links + avatar;
+    const footer = container === el.sidebar ? `<div class="nav-footer">${speaker}${avatar}</div>` : avatar;
+    container.querySelector('.nav-links').innerHTML = links + footer;
     const indicator = container.querySelector('.nav-indicator');
     indicator.hidden = activeIndex < 0;
     if (activeIndex >= 0) indicator.style.setProperty('--active-index', String(activeIndex));
+  });
+}
+
+function syncSoundUi() {
+  const current = sound.getState();
+  const label = current.enabled ? 'Mute sound' : 'Unmute sound';
+  document.querySelectorAll('[data-action="sound-toggle"]').forEach((button) => {
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
+    button.setAttribute('data-tooltip', label);
+    const currentIcon = button.querySelector('.icon');
+    if (currentIcon) currentIcon.outerHTML = icon(current.enabled ? 'volume-2' : 'volume-x', 20);
+    if (button.classList.contains('nav-sound')) {
+      button.classList.toggle('is-playing', current.playing);
+      button.setAttribute('aria-expanded', String(!document.querySelector('#sound-popover')?.hidden));
+    }
+  });
+  const popover = document.querySelector('#sound-popover');
+  if (popover) {
+    const volume = popover.querySelector('#sound-popover-volume');
+    const value = popover.querySelector('#sound-popover-value');
+    if (volume && document.activeElement !== volume) volume.value = String(current.volume);
+    if (value) value.textContent = `${current.volume}%`;
+    const sfx = popover.querySelector('[name="sfxEnabled"]');
+    const ambient = popover.querySelector('[name="ambientEnabled"]');
+    const choice = popover.querySelector('[name="soundAmbience"]');
+    if (sfx) sfx.checked = current.sfx;
+    if (ambient) ambient.checked = current.ambient;
+    if (choice) choice.value = current.choice;
+  }
+  const soundInput = el.main.querySelector('[name="soundEnabled"]');
+  if (soundInput && document.activeElement !== soundInput) soundInput.checked = current.enabled;
+  const sfxInput = el.main.querySelector('[name="sfxEnabled"]');
+  const ambientInput = el.main.querySelector('[name="ambientEnabled"]');
+  const ambienceSelect = el.main.querySelector('[name="soundAmbience"]');
+  const volumeInput = el.main.querySelector('#sound-volume');
+  const volumeValue = el.main.querySelector('#sound-volume-value');
+  if (sfxInput) sfxInput.checked = current.sfx;
+  if (ambientInput) ambientInput.checked = current.ambient;
+  if (ambienceSelect) ambienceSelect.value = current.choice;
+  if (volumeInput && document.activeElement !== volumeInput) volumeInput.value = String(current.volume);
+  if (volumeValue) volumeValue.textContent = `${current.volume}%`;
+}
+
+function soundChoiceOptions(selected) {
+  return [
+    ['none', 'Off'], ['rain', 'Soft rain'], ['cafe', 'Café murmur'], ['brown', 'Brown noise'],
+  ].map(([value, label]) => `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`).join('');
+}
+
+function initInteractionFeedback() {
+  const interactive = 'button, a[href], [role="button"], input, select, textarea';
+  let hovered = null;
+  document.addEventListener('pointerover', (event) => {
+    const target = event.target.closest?.(interactive);
+    if (!target || target === hovered) return;
+    hovered = target;
+    sound.play('hover');
+  }, { passive: true });
+  document.addEventListener('pointerout', (event) => {
+    if (event.target === hovered && !event.relatedTarget?.closest?.(interactive)) hovered = null;
+  }, { passive: true });
+  document.addEventListener('pointerdown', (event) => {
+    const target = event.target.closest?.('button, a[href], [role="button"]');
+    if (!target) return;
+    sound.play('click');
+    flashClass(target, 'is-key-active', 120);
+  }, { passive: true });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target.closest?.('button, a[href], [role="button"]');
+    if (!target || event.repeat) return;
+    sound.play('click');
+    flashClass(target, 'is-key-active', 120);
   });
 }
 
@@ -237,7 +338,16 @@ function updateClock() {
   const clock = document.querySelector('#hero-clock');
   if (!clock) return;
   const now = new Date();
-  clock.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+  const parts = [
+    String(now.getHours()).padStart(2, '0'),
+    String(now.getMinutes()).padStart(2, '0'),
+    String(now.getSeconds()).padStart(2, '0'),
+  ];
+  clock.querySelectorAll('[data-clock-part]').forEach((node, index) => {
+    if (node.textContent === parts[index]) return;
+    node.textContent = parts[index];
+    if (index === 2) flipDigit(node, 'flip', 190);
+  });
 }
 
 function renderHome() {
@@ -245,41 +355,47 @@ function renderHome() {
   const progress = state.day.progress || progressOf(state.day.completed, state.day.total);
   const circumference = 2 * Math.PI * 46;
   const offset = circumference * (1 - Math.min(100, progress) / 100);
+  const celebrating = celebrateProgress;
+  celebrateProgress = false;
+  const now = new Date().getHours() * 60 + new Date().getMinutes();
+  const active = state.tasks.find((task) => toMinutes(task.startTime) <= now && toMinutes(task.startTime) + task.durationMin > now);
+  const isNow = Boolean(upcoming && active && String(upcoming.id) === String(active.id));
 
   el.main.innerHTML = `
     <div class="bento home-grid">
       <section class="panel panel--teal hero panel--notch-tr" aria-label="Today">
-        <div class="hero-meta"><span>${dateLabel(state.today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span><span id="hero-clock">--:--:--</span></div>
+        <div class="hero-meta"><span>${dateLabel(state.today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span><span id="hero-clock" class="live-clock"><span data-clock-part>--</span>:<span data-clock-part>--</span>:<span data-clock-part class="clock-seconds">--</span></span></div>
         <div class="hero-copy">
-          <h1 class="display"><span class="hero-line">${letters('SHOW')}</span><span class="hero-line">${letters('EVERY DAY')}</span></h1>
+          <h1 class="display"><span class="hero-line" data-text="SHOW">${letters('SHOW')}</span><span class="hero-line" data-text="EVERY DAY">${letters('EVERY DAY')}</span></h1>
           <p class="hero-sub">${greeting(state.settings.name || 'there')}</p>
           <p class="hero-sub">Seventeen blocks. One day at a time.</p>
         </div>
         <div class="hero-art-wrap">${heroArt()}</div>
         <div class="hero-bottom">
-          <div class="progress-block">
+          <div class="progress-block ${celebrating ? 'is-complete' : ''}">
             <svg class="progress-ring" viewBox="0 0 108 108" aria-hidden="true">
               <circle class="track" cx="54" cy="54" r="46"></circle>
               <circle class="fill" cx="54" cy="54" r="46" data-progress-property="strokeDashoffset" data-progress-start="${circumference}" data-progress-value="${offset}" data-progress-unit="" style="stroke-dasharray:${circumference};stroke-dashoffset:${circumference}"></circle>
             </svg>
-            <div class="ring-label">${progress}%</div>
+            <div class="ring-label"><span data-count="${progress}">0</span>%</div>
           </div>
-          <div class="today-label"><span class="eyebrow">Today</span><strong>${state.day.completed} of ${state.day.total} blocks</strong></div>
+          <div class="today-label"><span class="eyebrow">Today</span><strong><b class="count-value" data-count="${state.day.completed}">0</b> of ${state.day.total} blocks</strong></div>
         </div>
       </section>
 
-      <section class="panel up-next panel--notch-bl" aria-label="Up next">
+      <section class="panel up-next ${isNow ? 'is-now' : ''} panel--notch-bl" aria-label="Up next">
         <p class="eyebrow">Up next</p>
-        <div class="up-next-icon">${upcoming ? taskIcon(upcoming.art) : taskIcon('sleep')}</div>
+        <div class="up-next-icon ${upcoming ? '' : 'is-sleeping'}">${upcoming ? taskIcon(upcoming.art) : taskIcon('sleep')}</div>
         <h2>${escapeHtml(upcoming?.title || 'Nothing left')}</h2>
         <p>${upcoming ? `${timeLabel(upcoming.startTime)} · ${durationLabel(upcoming.durationMin)}` : 'The day is yours.'}</p>
         <button class="pill pill--dark" type="button" data-action="start-next" data-task-id="${upcoming?.id || ''}">${icon('arrow-right', 20)} Start</button>
       </section>
 
       <section class="panel panel--dark today-card" aria-label="Today's plan">
+        <span class="clock-orbit" aria-hidden="true"></span>
         <div>
           <p class="eyebrow">Today's plan</p>
-          <div class="today-count">${state.day.completed}<span>/${state.day.total}</span> done</div>
+          <div class="today-count"><b class="count-value" data-count="${state.day.completed}">0</b><span>/${state.day.total}</span> done</div>
           <p class="today-next">Next: ${escapeHtml(upcoming?.title || 'nothing')}, ${upcoming ? timeLabel(upcoming.startTime) : '—'}</p>
         </div>
         <button class="pill pill--accent" type="button" data-action="open-plan">${icon('arrow-right', 20)} Open plan</button>
@@ -342,7 +458,7 @@ function renderTimetable(params) {
         </div>
         <div class="timeline">
           ${tasks.map((task) => `
-            <div class="timeline-row ${String(task.id) === String(state.selectedTaskId) ? 'selected' : ''} ${String(current?.id) === String(task.id) ? 'now' : ''}"
+            <div class="timeline-row ${String(task.id) === String(state.selectedTaskId) ? 'selected' : ''} ${String(current?.id) === String(task.id) ? 'now' : ''} ${isDone(task.id) ? 'done' : ''} ${String(removingTaskId) === String(task.id) ? 'is-removing' : ''}"
               role="button" tabindex="0" data-action="task-select" data-task-id="${task.id}">
               <button class="tick ${String(task.id) === String(flashedTaskId) ? 'just-toggled' : ''}" type="button" data-action="tick" data-task-id="${task.id}" aria-pressed="${isDone(task.id)}" aria-label="Mark ${escapeHtml(task.title)} as done">
                 ${icon('check', 20)}
@@ -350,9 +466,9 @@ function renderTimetable(params) {
               <span class="list-icon">${taskIcon(task.art)}</span>
               <span class="timeline-title">${escapeHtml(task.title)}</span>
               <span>${String(current?.id) === String(task.id) ? '<span class="now-tag">Now</span>' : `<span class="timeline-time">${timeLabel(task.startTime)}</span>`}</span>
-            </div>`).join('') || '<p class="muted">No blocks yet. Add one.</p>'}
+            </div>`).join('') || `<div class="empty-state"><div class="empty-illustration is-scribbling" aria-hidden="true">${icon('pencil', 26)}</div><p class="muted">No blocks yet. Add one.</p></div>`}
         </div>
-        ${addingTask ? taskForm(null, 'add') : ''}
+        ${addingTask ? `<div class="row-reveal"><div>${taskForm(null, 'add')}</div></div>` : ''}
       </section>
 
       <aside class="panel detail" aria-label="Selected activity">
@@ -413,14 +529,13 @@ function renderStats() {
     <div class="page-grid page-grid--stats" style="margin-top:var(--gutter)">
       <section class="panel">
         <h2 class="section-title">Weekly completion</h2>
-        <div class="chart">${weekly.map((day) => `<div class="bar ${day.date === state.today ? 'accent' : ''}" title="${dateLabel(day.date)}: ${day.progress}%"><span data-progress-value="${Math.max(4, (day.progress / maxCompletion) * 100)}" style="height:0"></span><small>${dateLabel(day.date, { weekday: 'short' })}</small></div>`).join('')}</div>
+        <div class="chart">${weekly.map((day) => `<div class="bar ${day.date === state.today ? 'accent' : ''}" title="${dateLabel(day.date)}: ${day.progress}%"><span data-progress-scale="${Math.max(0.04, day.progress / maxCompletion)}"></span><small>${dateLabel(day.date, { weekday: 'short' })}</small></div>`).join('')}</div>
       </section>
       <section class="panel">
         <h2 class="section-title">Weekly study hours</h2>
-        <div class="chart">${weekly.map((day) => `<div class="bar ${day.date === state.today ? 'accent' : ''}" title="${dateLabel(day.date)}: ${day.studyHours}h"><span data-progress-value="${Math.max(4, (day.studyHours / maxHours) * 100)}" style="height:0"></span><small>${dateLabel(day.date, { weekday: 'short' })}</small></div>`).join('')}</div>
+        <div class="chart">${weekly.map((day) => `<div class="bar ${day.date === state.today ? 'accent' : ''}" title="${dateLabel(day.date)}: ${day.studyHours}h"><span data-progress-scale="${Math.max(0.04, day.studyHours / maxHours)}"></span><small>${dateLabel(day.date, { weekday: 'short' })}</small></div>`).join('')}</div>
       </section>
     </div>`;
-  animateNumbers(el.main);
 }
 
 function renderNotes() {
@@ -438,7 +553,7 @@ function renderNotes() {
             <button class="tick" type="button" data-action="goal-toggle" data-id="${goal.id}" aria-pressed="${goal.done}" aria-label="Toggle goal">${icon('check', 20)}</button>
             <span>${escapeHtml(goal.text)}</span>
             <button class="link-button" type="button" data-action="goal-delete" data-id="${goal.id}" aria-label="Delete goal">${icon('trash-2', 20)}</button>
-          </div>`).join('') || '<p class="muted">No goals yet. Write one.</p>'}</div>
+          </div>`).join('') || `<div class="empty-state"><div class="empty-illustration is-scribbling" aria-hidden="true">${icon('pencil', 26)}</div><p class="muted">No goals yet. Write one.</p></div>`}</div>
         <form class="inline-form" id="goal-form">
           <div class="field"><label class="visually-hidden" for="goal-text">New goal</label><input id="goal-text" name="text" maxlength="300" placeholder="Finish the DB worksheet" required></div>
           <button class="pill pill--accent" type="submit">Add goal</button>
@@ -456,7 +571,7 @@ function renderNotes() {
             <time datetime="${escapeHtml(note.createdAt)}">${new Date(note.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</time>
             <p>${escapeHtml(note.text)}</p>
             <button class="link-button" type="button" data-action="note-delete" data-id="${note.id}">Delete</button>
-          </article>`).join('') || '<p class="muted">No notes yet.</p>'}</div>
+          </article>`).join('') || `<div class="empty-state"><div class="empty-illustration is-sleeping" aria-hidden="true">${icon('moon', 26)}</div><p class="muted">No notes yet.</p></div>`}</div>
         <form class="inline-form" id="note-form">
           <div class="field"><label class="visually-hidden" for="note-text">New note</label><textarea id="note-text" name="text" rows="3" maxlength="4000" placeholder="Revise normalisation before Thursday's DB lab" required></textarea></div>
           <button class="pill pill--accent" type="submit">Save note</button>
@@ -472,6 +587,8 @@ function renderNotes() {
 
 function renderSettings() {
   const s = state.settings;
+  const audio = sound.getState();
+  const motionState = getAmbientState();
   el.main.innerHTML = `
     <div class="page-head">
       <p class="eyebrow">Settings</p>
@@ -483,7 +600,13 @@ function renderSettings() {
         <form class="settings-form" id="settings-form">
           <div class="field"><label for="setting-name">Name</label><input id="setting-name" name="name" maxlength="60" required value="${escapeHtml(s.name || '')}"></div>
           <div class="field"><label for="setting-theme">Theme</label><select id="setting-theme" name="theme"><option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark</option></select></div>
-          <label class="switch-row"><span>Interface sound</span><input type="checkbox" name="soundEnabled" aria-label="Interface sound" ${sound.isEnabled() ? 'checked' : ''}></label>
+          <label class="switch-row"><span>Interface sound</span><input type="checkbox" name="soundEnabled" aria-label="Interface sound" ${audio.enabled ? 'checked' : ''}></label>
+          <div class="field sound-field"><label for="sound-volume">Master volume <output id="sound-volume-value">${audio.volume}%</output></label><input id="sound-volume" type="range" min="0" max="100" value="${audio.volume}" aria-label="Master volume"></div>
+          <label class="switch-row"><span>Sound effects</span><input type="checkbox" name="sfxEnabled" aria-label="Sound effects" ${audio.sfx ? 'checked' : ''}></label>
+          <label class="switch-row"><span>Ambient sound</span><input type="checkbox" name="ambientEnabled" aria-label="Ambient sound" ${audio.ambient ? 'checked' : ''}></label>
+          <div class="field"><label for="sound-ambience">Focus ambience</label><select id="sound-ambience" name="soundAmbience">${soundChoiceOptions(audio.choice)}</select></div>
+          <label class="switch-row"><span>Ambient motion</span><input type="checkbox" name="ambientMotion" aria-label="Ambient motion" ${motionState.enabled ? 'checked' : ''}></label>
+          <label class="switch-row"><span>Calm mode while focusing</span><input type="checkbox" name="calmFocus" aria-label="Calm mode while focusing" ${motionState.calm ? 'checked' : ''}></label>
           <label class="switch-row"><span>Task sound</span><input type="checkbox" name="taskSound" aria-label="Task sound" ${s.taskSound ? 'checked' : ''}></label>
           <label class="switch-row"><span>Timer sound</span><input type="checkbox" name="timerSound" aria-label="Timer sound" ${s.timerSound ? 'checked' : ''}></label>
           <div class="field"><label for="setting-timezone">Time zone</label><input id="setting-timezone" name="timezone" maxlength="80" value="${escapeHtml(s.timezone)}"></div>
@@ -505,6 +628,30 @@ function renderSettings() {
         </form>
       </section>
     </div>`;
+
+  const volume = el.main.querySelector('#sound-volume');
+  volume.addEventListener('input', () => {
+    sound.setVolume(volume.value);
+    el.main.querySelector('#sound-volume-value').textContent = `${volume.value}%`;
+  });
+  el.main.querySelector('[name="soundEnabled"]').addEventListener('change', (event) => {
+    if (!event.target.checked) sound.play('toggle-off', { force: true });
+    sound.setEnabled(event.target.checked, { silent: true });
+    if (event.target.checked) sound.play('toggle-on');
+  });
+  [['sfxEnabled', 'setSfxEnabled'], ['ambientEnabled', 'setAmbientEnabled']].forEach(([name, method]) => {
+    el.main.querySelector(`[name="${name}"]`).addEventListener('change', (event) => {
+      if (!event.target.checked) sound.play('toggle-off');
+      sound[method](event.target.checked);
+      if (event.target.checked) sound.play('toggle-on');
+    });
+  });
+  el.main.querySelector('#sound-ambience').addEventListener('change', (event) => {
+    sound.setAmbienceChoice(event.target.value);
+    sound.play('click');
+  });
+  el.main.querySelector('[name="ambientMotion"]').addEventListener('change', (event) => setAmbientMotion(event.target.checked));
+  el.main.querySelector('[name="calmFocus"]').addEventListener('change', (event) => setCalmFocus(event.target.checked));
 
   el.main.querySelector('#import-file').addEventListener('change', async (event) => {
     const file = event.target.files?.[0];
@@ -551,6 +698,8 @@ async function exportBackup() {
 
 function showNameGate() {
   el.gate.hidden = false;
+  el.gate.classList.remove('is-closing');
+  sound.play('modal-open');
   el.gate.innerHTML = `
     <form class="panel gate-card" id="name-form">
       <p class="eyebrow">First run</p>
@@ -563,30 +712,50 @@ function showNameGate() {
   el.gate.querySelector('#name-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const name = el.gate.querySelector('#gate-name').value.trim();
-    if (!name) return;
+    if (!name) {
+      const error = el.gate.querySelector('#gate-error');
+      error.textContent = 'Enter a name to continue.';
+      error.hidden = false;
+      flashClass(error, 'is-shaking');
+      sound.play('error');
+      return;
+    }
     await doWrite({
       type: 'settings',
       payload: { name },
       optimistic: () => { state.settings.name = name; },
       call: () => api.patch('/settings', { name }),
     });
-    el.gate.hidden = true;
-    render();
+    sound.play('modal-close');
+    el.gate.classList.add('is-closing');
+    setTimeout(() => {
+      el.gate.hidden = true;
+      el.gate.classList.remove('is-closing');
+      render();
+    }, 220);
   });
 }
 
 function render() {
   const { path, params } = currentRoute();
-  const routeChanged = lastRenderedPath !== path;
+  const previousPath = lastRenderedPath;
+  const routeChanged = previousPath !== path;
+  const slideDirection = calendarSlideDir;
+  calendarSlideDir = '';
   lastRenderedPath = path;
   applyTheme(state);
   renderNav();
   renderTopbar();
+  syncSoundUi();
+  if (routeChanged && previousPath) sound.play('nav');
 
   switch (path) {
     case '/timetable': renderTimetable(params); break;
     case '/calendar': renderCalendar(el.main, state, {
+      slideDirection,
       onMonthChange: async (month) => {
+        sound.play('nav');
+        calendarSlideDir = month > state.calendarMonth ? 'right' : 'left';
         state.calendarMonth = month;
         if (state.online && api.isOnline()) {
           try { await fetchMonth(state, month); } catch (error) { friendly(error); }
@@ -594,6 +763,7 @@ function render() {
         render();
       },
       onSelectDate: async (date) => {
+        sound.play('click');
         state.calendarSelected = date;
         if (state.online && api.isOnline()) {
           try { state.selectedDay = await api.get(`/days/${date}`); } catch (error) { friendly(error); }
@@ -622,6 +792,8 @@ function render() {
   }
   if (routeChanged) playViewEnter(el.main);
   animateProgress(el.main);
+  animateScaleProgress(el.main);
+  animateNumbers(el.main);
 }
 
 async function saveSettings(data) {
@@ -654,9 +826,6 @@ async function saveFocus(minutes) {
 async function saveTrain(kind, payload, passed) {
   const body = { date: state.today, kind, payload, passed };
   flashTrainId = kind;
-  if (state.settings.taskSound) {
-    sound.play(passed ? (['memory', 'focus'].includes(kind) ? 'complete' : 'save') : 'tick');
-  }
   await doWrite({
     type: 'train',
     payload: body,
@@ -670,7 +839,12 @@ async function toggleTask(id) {
   flashTickId = id;
   const completedAfter = done ? (state.day.completed || 0) + 1 : Math.max(0, (state.day.completed || 0) - 1);
   const finishedDay = done && state.day.total > 0 && progressOf(completedAfter, state.day.total) >= 100;
-  if (state.settings.taskSound) sound.play(finishedDay ? 'complete' : done ? 'tick' : 'save');
+  if (state.settings.taskSound) sound.play(finishedDay ? 'perfect-day' : done ? 'tick' : 'untick');
+  if (finishedDay) {
+    celebrateProgress = true;
+    burstConfetti();
+    toast('Perfect day. Every block ticked.', 'badge');
+  }
   const task = state.tasks.find((item) => String(item.id) === String(id));
   await doWrite({
     type: done ? 'tick' : 'untick',
@@ -712,6 +886,7 @@ async function handleSubmit(event) {
   if (form.id === 'edit-form') {
     const id = editingTaskId;
     const body = readTaskForm(form);
+    sound.play('save');
     await doWrite({
       type: 'taskUpdate', payload: { id, ...body },
       optimistic: () => { state.tasks = state.tasks.map((task) => String(task.id) === String(id) ? { ...task, ...body } : task); },
@@ -724,6 +899,7 @@ async function handleSubmit(event) {
 
   if (form.id === 'add-form') {
     const body = readTaskForm(form);
+    sound.play('add');
     const tempId = uid('task');
     const payload = { ...body, clientId: tempId, tempId, date: state.today };
     await doWrite({
@@ -739,7 +915,8 @@ async function handleSubmit(event) {
 
   if (form.id === 'goal-form') {
     const text = form.querySelector('#goal-text').value.trim();
-    if (!text) return;
+    if (!text) { toast('Write a goal first.', 'error'); return; }
+    sound.play('add');
     const clientId = uid('goal');
     const payload = { date: state.today, text, clientId };
     await doWrite({
@@ -752,8 +929,8 @@ async function handleSubmit(event) {
 
   if (form.id === 'note-form') {
     const text = form.querySelector('#note-text').value.trim();
-    if (!text) return;
-    sound.play('save');
+    if (!text) { toast('Write something first.', 'error'); return; }
+    sound.play('add');
     const clientId = uid('note');
     const payload = { text, clientId };
     await doWrite({
@@ -773,6 +950,12 @@ async function handleSubmit(event) {
       timezone: form.querySelector('#setting-timezone').value.trim() || 'local',
     };
     sound.setEnabled(form.querySelector('[name="soundEnabled"]').checked, { silent: true });
+    sound.setVolume(form.querySelector('#sound-volume').value);
+    sound.setSfxEnabled(form.querySelector('[name="sfxEnabled"]').checked);
+    sound.setAmbientEnabled(form.querySelector('[name="ambientEnabled"]').checked);
+    sound.setAmbienceChoice(form.querySelector('#sound-ambience').value);
+    setAmbientMotion(form.querySelector('[name="ambientMotion"]').checked);
+    setCalmFocus(form.querySelector('[name="calmFocus"]').checked);
     await saveSettings(data);
     toast('Settings saved.');
     return;
@@ -810,11 +993,11 @@ async function handleClick(event) {
 
   switch (action) {
     case 'sound-toggle': {
+      if (longPressOpened) { longPressOpened = false; break; }
+      const fromNav = trigger.classList.contains('nav-sound');
       sound.toggle();
-      renderTopbar();
-      el.topbar.querySelector('[data-action="sound-toggle"]')?.focus();
-      const soundInput = el.main.querySelector('[name="soundEnabled"]');
-      if (soundInput) soundInput.checked = sound.isEnabled();
+      syncSoundUi();
+      (fromNav ? el.sidebar : el.topbar).querySelector('[data-action="sound-toggle"]')?.focus();
       break;
     }
     case 'open-plan': location.hash = '#/timetable'; break;
@@ -834,20 +1017,27 @@ async function handleClick(event) {
     case 'task-delete-cancel': deleteAskId = null; render(); break;
     case 'task-delete-confirm': {
       const payload = { id };
-      await doWrite({
-        type: 'taskDelete', payload,
-        optimistic: () => { state.tasks = state.tasks.filter((task) => String(task.id) !== String(id)); },
-        call: () => api.del(`/tasks/${id}`),
-      });
-      deleteAskId = null;
-      state.selectedTaskId = state.tasks[0]?.id || null;
+      sound.play('delete');
+      removingTaskId = id;
       render();
+      setTimeout(async () => {
+        await doWrite({
+          type: 'taskDelete', payload,
+          optimistic: () => { state.tasks = state.tasks.filter((task) => String(task.id) !== String(id)); },
+          call: () => api.del(`/tasks/${id}`),
+        });
+        removingTaskId = null;
+        deleteAskId = null;
+        state.selectedTaskId = state.tasks[0]?.id || null;
+        render();
+      }, 220);
       break;
     }
-    case 'task-add': addingTask = true; editingTaskId = null; render(); break;
+    case 'task-add': sound.play('add'); addingTask = true; editingTaskId = null; render(); break;
     case 'cancel-form': addingTask = false; editingTaskId = null; render(); break;
     case 'task-reset': {
       if (!resetAsk) { resetAsk = true; render(); break; }
+      sound.play('delete');
       const payload = { date: state.today };
       await doWrite({
         type: 'taskReset', payload,
@@ -867,6 +1057,7 @@ async function handleClick(event) {
       const goal = state.goals.find((item) => String(item.id) === String(id));
       if (!goal) break;
       const done = !goal.done;
+      sound.play(done ? 'tick' : 'untick');
       await doWrite({
         type: 'goalUpdate', payload: { id, done },
         optimistic: () => { goal.done = done; },
@@ -875,6 +1066,7 @@ async function handleClick(event) {
       break;
     }
     case 'goal-delete': {
+      sound.play('delete');
       await doWrite({
         type: 'goalDelete', payload: { id },
         optimistic: () => { state.goals = state.goals.filter((goal) => String(goal.id) !== String(id)); },
@@ -883,6 +1075,7 @@ async function handleClick(event) {
       break;
     }
     case 'note-delete': {
+      sound.play('delete');
       await doWrite({
         type: 'noteDelete', payload: { id },
         optimistic: () => { state.notes = state.notes.filter((note) => String(note.id) !== String(id)); },
@@ -904,9 +1097,115 @@ async function handleClick(event) {
   }
 }
 
+function closeSoundPopover(restoreFocus = false) {
+  const popover = document.querySelector('#sound-popover');
+  if (!popover || popover.hidden) return;
+  popover.hidden = true;
+  document.querySelectorAll('.nav-sound').forEach((button) => button.setAttribute('aria-expanded', 'false'));
+  if (restoreFocus) el.sidebar.querySelector('.nav-sound')?.focus();
+}
+
+function openSoundPopover(button) {
+  const popover = ensureSoundPopover();
+  const rect = button.getBoundingClientRect();
+  popover.style.top = `${Math.max(12, Math.min(rect.top, window.innerHeight - 330))}px`;
+  popover.hidden = false;
+  button.setAttribute('aria-expanded', 'true');
+  syncSoundUi();
+  popover.querySelector('input, select')?.focus();
+}
+
+function ensureSoundPopover() {
+  const existing = document.querySelector('#sound-popover');
+  if (existing) return existing;
+  const popover = document.createElement('div');
+  popover.className = 'sound-popover';
+  popover.id = 'sound-popover';
+  popover.setAttribute('role', 'dialog');
+  popover.setAttribute('aria-label', 'Sound controls');
+  popover.hidden = true;
+  const current = sound.getState();
+  popover.innerHTML = `
+    <h2>Sound</h2>
+    <label for="sound-popover-volume">Master volume <output id="sound-popover-value">${current.volume}%</output></label>
+    <input id="sound-popover-volume" type="range" min="0" max="100" value="${current.volume}" aria-label="Master volume">
+    <label><span>Sound effects</span><input type="checkbox" name="sfxEnabled" aria-label="Sound effects" ${current.sfx ? 'checked' : ''}></label>
+    <label><span>Ambient sound</span><input type="checkbox" name="ambientEnabled" aria-label="Ambient sound" ${current.ambient ? 'checked' : ''}></label>
+    <label for="sound-popover-ambience">Focus ambience</label>
+    <select id="sound-popover-ambience" name="soundAmbience" aria-label="Focus ambience">${soundChoiceOptions(current.choice)}</select>`;
+  document.body.append(popover);
+
+  popover.addEventListener('input', (event) => {
+    if (event.target.id === 'sound-popover-volume') {
+      sound.setVolume(event.target.value);
+      popover.querySelector('#sound-popover-value').textContent = `${event.target.value}%`;
+    }
+  });
+  popover.addEventListener('change', (event) => {
+    if (event.target.name === 'sfxEnabled') {
+      if (!event.target.checked) sound.play('toggle-off');
+      sound.setSfxEnabled(event.target.checked);
+      if (event.target.checked) sound.play('toggle-on');
+    } else if (event.target.name === 'ambientEnabled') {
+      sound.setAmbientEnabled(event.target.checked);
+      sound.play('click');
+    } else if (event.target.name === 'soundAmbience') {
+      sound.setAmbienceChoice(event.target.value);
+      sound.play('click');
+    }
+  });
+  document.addEventListener('click', (event) => {
+    if (!popover.hidden && !event.target.closest('#sound-popover, .nav-sound')) closeSoundPopover();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !popover.hidden) {
+      event.preventDefault();
+      closeSoundPopover(true);
+    }
+  });
+  return popover;
+}
+
+function initSoundPopover() {
+  const clear = () => {
+    if (longPressTimer) clearTimeout(longPressTimer);
+    longPressTimer = null;
+  };
+  el.sidebar.addEventListener('pointerdown', (event) => {
+    const button = event.target.closest('.nav-sound');
+    if (!button) return;
+    longPressOpened = false;
+    clear();
+    longPressTimer = setTimeout(() => {
+      longPressOpened = true;
+      openSoundPopover(button);
+    }, 450);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((name) => el.sidebar.addEventListener(name, clear));
+  el.sidebar.addEventListener('contextmenu', (event) => {
+    const button = event.target.closest('.nav-sound');
+    if (!button) return;
+    event.preventDefault();
+    longPressOpened = true;
+    openSoundPopover(button);
+  });
+  el.sidebar.addEventListener('keydown', (event) => {
+    const button = event.target.closest('.nav-sound');
+    if (!button || event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    longPressOpened = true;
+    openSoundPopover(button);
+  });
+}
+
 async function boot() {
   loadCache(state);
   applyTheme(state);
+  initAmbient();
+  initPointerEffects();
+  initInteractionFeedback();
+  initSoundPopover();
+  window.addEventListener('brainupgrade:sound', syncSoundUi);
 
   if (state.online) {
     try {
@@ -922,7 +1221,10 @@ async function boot() {
   if (!state.settings.name) showNameGate();
 
   render();
-  renderNav();
+  setTimeout(() => {
+    document.body.classList.remove('is-loading');
+    document.body.classList.add('has-loaded');
+  }, 500);
 
   setInterval(updateClock, 1000);
   window.addEventListener('hashchange', () => {
@@ -933,6 +1235,8 @@ async function boot() {
   });
   el.main.addEventListener('click', handleClick);
   el.topbar.addEventListener('click', handleClick);
+  el.sidebar.addEventListener('click', handleClick);
+  el.bottom.addEventListener('click', handleClick);
   document.addEventListener('submit', handleSubmit);
   el.main.addEventListener('keydown', (event) => {
     const row = event.target.closest('[data-action="task-select"]');

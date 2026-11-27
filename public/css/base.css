@@ -65,10 +65,18 @@
   --radius-lg: 32px;
   --radius-md: 22px;
 
-  --motion-fast: 150ms;
-  --motion-normal: 200ms;
-  --motion-slow: 250ms;
+  --t-fast: 150ms;
+  --t-base: 220ms;
+  --t-slow: 420ms;
+  --t-ambient: 24s;
+
+  --motion-fast: var(--t-fast);
+  --motion-normal: var(--t-base);
+  --motion-slow: var(--t-slow);
+  --motion-enter: var(--t-slow);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 
   --display: 'AntonLocal', Impact, 'Arial Narrow', sans-serif;
   --body: 'InterLocal', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -87,12 +95,12 @@ html[data-theme='dark'] {
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; background: var(--paper); }
 
 body {
   margin: 0;
   min-height: 100vh;
-  background: var(--paper);
+  background: transparent;
   color: var(--text);
   font-family: var(--body);
   font-size: 16px;

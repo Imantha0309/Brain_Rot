@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { pulse } from './motion.js';
+import { flashClass, flipDigit } from './motion.js';
 import * as sound from './sound-manager.js';
 
 let ticker = null;
@@ -7,6 +7,7 @@ let rootEl = null;
 let currentState = null;
 let actionsRef = null;
 let lengthsOpen = false;
+let lastWholeSecond = null;
 
 const PHASES = [
   { key: 'focus', label: 'Focus' },
@@ -22,6 +23,21 @@ function minutesFor(state, phase = state.timer.phase) {
   return settings.focusMin;
 }
 
+function wrap() {
+  return rootEl?.querySelector('.timer-wrap') || null;
+}
+
+function emitFocus() {
+  if (!currentState) return;
+  window.dispatchEvent(new CustomEvent('brainupgrade:focus', {
+    detail: {
+      running: Boolean(currentState.timer?.running),
+      phase: currentState.timer?.phase || 'focus',
+      calm: document.documentElement.dataset.calmFocus === '1',
+    },
+  }));
+}
+
 function draw() {
   if (!rootEl || !currentState) return;
   const timer = currentState.timer;
@@ -34,7 +50,14 @@ function draw() {
   const phase = rootEl.querySelector('.timer-phase');
   const fill = rootEl.querySelector('.timer-ring .fill');
   const startButton = rootEl.querySelector('[data-action="timer-start"]');
-  if (digits) digits.textContent = `${mm}:${ss}`;
+  const timerWrap = wrap();
+  if (digits) {
+    const next = `${mm}:${ss}`;
+    if (digits.textContent !== next) {
+      digits.textContent = next;
+      flipDigit(digits);
+    }
+  }
   if (phase) phase.textContent = phaseName(timer.phase).toUpperCase();
   if (fill) {
     const circumference = 2 * Math.PI * 158;
@@ -43,7 +66,16 @@ function draw() {
     fill.style.strokeDashoffset = String(circumference * (1 - ratio));
   }
   if (startButton) {
-    startButton.innerHTML = `${icon(timer.running ? 'pause' : 'play', 20)} <span>${timer.running ? 'Pause' : 'Start'}</span>`;
+    const stateName = timer.running ? 'running' : 'idle';
+    if (startButton.dataset.state !== stateName) {
+      startButton.dataset.state = stateName;
+      startButton.innerHTML = `${icon(timer.running ? 'pause' : 'play', 20)} <span>${timer.running ? 'Pause' : 'Start'}</span>`;
+    }
+  }
+  if (timerWrap) {
+    timerWrap.dataset.phase = timer.phase;
+    timerWrap.classList.toggle('is-running', Boolean(timer.running));
+    timerWrap.classList.toggle('is-urgent', Boolean(timer.running) && left <= 10 && left > 0);
   }
   rootEl.querySelectorAll('.timer-tab').forEach((tab) => {
     const active = tab.dataset.phase === timer.phase;
@@ -60,6 +92,7 @@ function stopTicker() {
   ticker = null;
   currentState.timer.running = false;
   delete currentState.timer.endAt;
+  emitFocus();
 }
 
 function nextPhase(state) {
@@ -70,26 +103,48 @@ function nextPhase(state) {
     state.timer.phase = 'focus';
   }
   state.timer.remaining = minutesFor(state) * 60;
+  lastWholeSecond = null;
+}
+
+function ripple() {
+  const timerWrap = wrap();
+  if (!timerWrap) return;
+  const node = document.createElement('span');
+  node.className = 'timer-ripple';
+  node.setAttribute('aria-hidden', 'true');
+  timerWrap.append(node);
+  setTimeout(() => node.remove(), 500);
 }
 
 function finish() {
   const wasFocus = currentState.timer.phase === 'focus';
   const minutes = minutesFor(currentState);
+  const timerWrap = wrap();
   stopTicker();
-  pulse(rootEl?.querySelector('.timer-wrap'));
+  flashClass(timerWrap, 'is-complete', 460);
+  flashClass(rootEl?.querySelector('.round-count'), 'is-popping');
+  ripple();
   if (currentState.settings.timerSound) sound.play('timerEnd');
   if (wasFocus) actionsRef?.onFinished(minutes);
   nextPhase(currentState);
   draw();
   const dots = rootEl?.querySelectorAll('.session-dot') || [];
   const filled = currentState.timer.round % 4 || (currentState.timer.round ? 4 : 0);
-  pulse(dots[filled - 1], 'just-filled', 240);
+  flashClass(dots[filled - 1], 'just-filled', 260);
+  if (currentState.settings.timerSound && currentState.timer.phase !== 'focus') {
+    setTimeout(() => sound.play('break-start'), 320);
+  }
 }
 
 function tick() {
   const timer = currentState.timer;
   timer.remaining = Math.max(0, (timer.endAt - Date.now()) / 1000);
   draw();
+  const whole = Math.ceil(timer.remaining);
+  if (whole !== lastWholeSecond && !document.hidden) {
+    lastWholeSecond = whole;
+    if (currentState.settings.timerSound && whole > 0) sound.play('timer-tick');
+  }
   if (timer.remaining <= 0) finish();
 }
 
@@ -99,10 +154,12 @@ function start() {
   if (timer.remaining <= 0) timer.remaining = minutesFor(currentState) * 60;
   timer.running = true;
   timer.endAt = Date.now() + timer.remaining * 1000;
+  lastWholeSecond = null;
   if (currentState.settings.timerSound) sound.play('timerStart');
   if (ticker) clearInterval(ticker);
   ticker = setInterval(tick, 200);
   draw();
+  emitFocus();
 }
 
 function pause() {
@@ -115,12 +172,16 @@ function pause() {
 function reset() {
   stopTicker();
   currentState.timer.remaining = minutesFor(currentState) * 60;
+  lastWholeSecond = null;
+  flashClass(wrap(), 'is-phase-changing');
   draw();
 }
 
 function skip() {
   stopTicker();
   nextPhase(currentState);
+  flashClass(wrap(), 'is-phase-changing');
+  sound.play(currentState.timer.phase === 'focus' ? 'click' : 'break-start');
   draw();
 }
 
@@ -129,6 +190,9 @@ function setPhase(phase) {
   stopTicker();
   currentState.timer.phase = phase;
   currentState.timer.remaining = minutesFor(currentState) * 60;
+  lastWholeSecond = null;
+  flashClass(wrap(), 'is-phase-changing');
+  sound.play(phase === 'focus' ? 'click' : 'break-start');
   draw();
 }
 
@@ -159,13 +223,13 @@ export function renderFocus(root, state, actions) {
         <div class="timer-tabs" role="tablist" aria-label="Timer phase">
           ${PHASES.map((item) => `<button class="timer-tab" type="button" role="tab" data-phase="${item.key}" aria-selected="${item.key === state.timer.phase}">${item.label}</button>`).join('')}
         </div>
-        <div class="timer-wrap">
+        <div class="timer-wrap" data-phase="${state.timer.phase}">
           <svg class="timer-ring" viewBox="0 0 360 360" aria-hidden="true">
             <circle class="track" cx="180" cy="180" r="158"></circle>
             <circle class="fill" cx="180" cy="180" r="158"></circle>
           </svg>
           <div class="timer-center">
-            <div class="timer-digits" role="timer" aria-live="off">25:00</div>
+            <div class="timer-digits" role="timer" aria-live="off">--:--</div>
             <div class="timer-phase">FOCUS</div>
           </div>
         </div>
@@ -194,7 +258,7 @@ export function renderFocus(root, state, actions) {
           <div class="round-list">
             ${rounds.length ? rounds.slice(-6).reverse().map((session) => `
               <div class="round-item"><span>${timeOf(session.completedAt)}</span><strong>${session.minutes} min</strong></div>`).join('')
-              : '<p class="muted">No finished rounds yet. The first one counts.</p>'}
+            : `<div class="empty-state"><div class="empty-illustration is-sleeping" aria-hidden="true">${icon('moon', 26)}</div><p class="muted">No finished rounds yet. The first one counts.</p></div>`}
           </div>
           <div class="rhythm">
             <p class="eyebrow">The rhythm</p>
@@ -244,4 +308,5 @@ export function renderFocus(root, state, actions) {
   });
 
   draw();
+  emitFocus();
 }

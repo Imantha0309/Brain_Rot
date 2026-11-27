@@ -1,5 +1,7 @@
 import { escapeHtml } from './util.js';
 import { icon } from './icons.js';
+import { animateScaleProgress, flashClass } from './motion.js';
+import * as sound from './sound-manager.js';
 
 const COLORS = [
   { name: 'Teal', value: '#3F7A6E' },
@@ -29,8 +31,8 @@ const payloadText = (entry) => {
 function status(entry, flash = false) {
   const className = `status-chip ${entry.passed ? 'done' : 'todo'} ${flash ? 'just-changed' : ''}`;
   return entry.passed
-    ? `<span class="${className}">Done today</span>`
-    : `<span class="${className}">Not done</span>`;
+    ? `<span class="${className}">${icon('check', 14)} Done today</span>`
+    : `<span class="${className}">${icon('clock', 14)} Not done</span>`;
 }
 
 function bodyFor(exercise, state) {
@@ -79,7 +81,7 @@ export function renderTrain(root, state, actions) {
         <p class="eyebrow">Today's training</p>
         <h2 class="section-title">${doneCount} of ${EXERCISES.length} done</h2>
       </div>
-      <div class="summary-progress" aria-hidden="true"><span data-progress-property="width" data-progress-value="${Math.round((doneCount / EXERCISES.length) * 100)}" style="width:0"></span></div>
+      <div class="summary-progress" aria-hidden="true"><span data-progress-scale="${doneCount / EXERCISES.length}" data-progress-axis="x"></span></div>
     </div>
     <div class="exercise-list">
       ${EXERCISES.map((exercise) => {
@@ -99,6 +101,7 @@ export function renderTrain(root, state, actions) {
 
   root.querySelectorAll('.exercise-toggle').forEach((button) => {
     button.addEventListener('click', () => {
+      sound.play('click');
       openExercise = openExercise === button.dataset.exercise ? null : button.dataset.exercise;
       renderTrain(root, state, actions);
     });
@@ -112,7 +115,8 @@ export function renderTrain(root, state, actions) {
       memoryArea.innerHTML = `<button class="pill pill--accent" type="button" data-action="memory-show">${icon('play', 20)} Show the words</button>`;
     } else if (memoryPhase === 'showing') {
       memoryArea.innerHTML = `
-        <div class="word-reveal">${memoryWords.join(' · ')}</div>
+        <div class="memory-countdown" aria-hidden="true"><span></span></div>
+        <div class="word-reveal">${memoryWords.map((word, index) => `<span class="memory-word" style="--word-index:${index}">${escapeHtml(word)}</span>`).join(' ')}</div>
         <p class="muted">Ten seconds. Look away when it goes.</p>
         <div class="control-row"><button class="pill pill--accent" type="button" data-action="memory-hide">${icon('check', 20)} Ready to write</button></div>`;
     } else {
@@ -130,6 +134,7 @@ export function renderTrain(root, state, actions) {
       const button = event.target.closest('button');
       if (!button) return;
       if (button.dataset.action === 'memory-show') {
+        sound.play('click');
         memoryWords = [...WORDS].sort(() => Math.random() - 0.5);
         memoryPhase = 'showing';
         drawMemory();
@@ -139,6 +144,7 @@ export function renderTrain(root, state, actions) {
         }, 10000);
       }
       if (button.dataset.action === 'memory-hide') {
+        sound.play('click');
         clearTimeout(memoryTimeout);
         memoryPhase = 'input';
         drawMemory();
@@ -146,7 +152,10 @@ export function renderTrain(root, state, actions) {
       if (button.dataset.action === 'memory-save') {
         const recalled = root.querySelector('#memory-answer').value.split(/[\s,]+/).filter(Boolean);
         const matched = recalled.filter((word) => memoryWords.includes(word.toLowerCase())).length;
-        actions.onTrain('memory', { words: memoryWords, recalled }, matched >= 4);
+        const passed = matched >= 4;
+        sound.play(passed ? 'memory-correct' : 'memory-wrong');
+        flashClass(memoryArea, passed ? 'is-correct' : 'is-wrong');
+        actions.onTrain('memory', { words: memoryWords, recalled }, passed);
         memoryPhase = 'idle';
         drawMemory();
       }
@@ -171,31 +180,47 @@ export function renderTrain(root, state, actions) {
       const button = event.target.closest('button');
       if (!button) return;
       if (button.dataset.action === 'stroop-start') {
+        sound.play('timer-start');
         stroop = { round: 0, correct: 0, word: '', ink: '', inkName: '' };
         nextStroop();
         return;
       }
-      if (button.dataset.answer) {
-        if (button.dataset.answer === stroop.inkName) stroop.correct += 1;
+      if (!button.dataset.answer || stroopArea.dataset.busy === '1') return;
+      const correct = button.dataset.answer === stroop.inkName;
+      if (correct) stroop.correct += 1;
+      sound.play(correct ? 'memory-correct' : 'memory-wrong');
+      stroopArea.dataset.busy = '1';
+      flashClass(stroopArea.querySelector('.stroop-word'), correct ? 'is-correct' : 'is-wrong', 260);
+      setTimeout(() => {
+        stroopArea.dataset.busy = '0';
         if (stroop.round >= 8) {
-          stroopArea.innerHTML = `<p><strong>${stroop.correct} of 8 right.</strong> ${stroop.correct >= 6 ? 'That held.' : 'Try it again tomorrow.'}</p>`;
-          actions.onTrain('focus', { round: 8, correct: stroop.correct }, stroop.correct >= 6);
+          const passed = stroop.correct >= 6;
+          sound.play(passed ? 'complete' : 'error');
+          stroopArea.innerHTML = `<p><strong>${stroop.correct} of 8 right.</strong> ${passed ? 'That held.' : 'Try it again tomorrow.'}</p>`;
+          actions.onTrain('focus', { round: 8, correct: stroop.correct }, passed);
         } else {
           nextStroop();
         }
-      }
+      }, 280);
     });
   }
 
   root.querySelectorAll('[data-save-text]').forEach((button) => {
     button.addEventListener('click', () => {
       const kind = button.dataset.saveText;
-      const text = root.querySelector(`#${kind}-text`).value.trim();
+      const field = root.querySelector(`#${kind}-text`);
+      const text = field.value.trim();
       if (!text) {
+        sound.play('error');
+        flashClass(field, 'is-shaking');
         actions.onMessage('Write something first. Even one line.');
         return;
       }
+      sound.play('save');
+      flashClass(button, 'is-saved', 520);
       actions.onTrain(kind, { text }, true);
     });
   });
+
+  animateScaleProgress(root);
 }

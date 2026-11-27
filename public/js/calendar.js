@@ -9,7 +9,7 @@ function shiftMonth(month, amount) {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-export function renderCalendar(root, state, actions) {
+export function renderCalendar(root, state, actions = {}) {
   const month = state.calendarMonth;
   const selected = state.calendarSelected || state.today;
   const rows = state.month[month] || [];
@@ -29,7 +29,7 @@ export function renderCalendar(root, state, actions) {
     if (date === selected) classes.push('selected');
     if (date === state.today) classes.push('today');
     cells.push(`
-      <button class="${classes.join(' ')}" type="button" data-date="${date}"
+      <button class="${classes.join(' ')}" type="button" data-date="${date}" style="--cell-index:${cells.length}"
         aria-label="${dateLabel(date)}, ${row.completed} of ${row.total} done" aria-pressed="${date === selected}">
         <span class="day-number">${day}</span>
         ${row.total ? '<span class="day-dot" aria-hidden="true"></span>' : ''}
@@ -52,7 +52,7 @@ export function renderCalendar(root, state, actions) {
       <p>A day counts when half the blocks are done. Grey means nothing logged.</p>
     </div>
     <div class="page-grid">
-      <section class="panel calendar-slide" aria-label="Month view">
+      <section class="panel calendar-slide ${actions.slideDirection === 'right' ? 'slide-right' : actions.slideDirection === 'left' ? 'slide-left' : ''}" aria-label="Month view">
         <div class="calendar-toolbar">
           <button class="pill" type="button" data-action="cal-prev" aria-label="Previous month">${icon('chevron-left', 20)}</button>
           <h2>${monthLabel(month)}</h2>
@@ -78,7 +78,7 @@ export function renderCalendar(root, state, actions) {
         <p class="calendar-note">Week to date: ${(stats.weekly || []).map((w) => w.completed).reduce((a, b) => a + b, 0)} blocks.</p>
       </section>
 
-      <aside class="panel" aria-label="Selected day">
+      <aside class="panel calendar-detail" aria-label="Selected day">
         <p class="eyebrow">${dateLabel(selected, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
         <h2 class="section-title">${dayDetail?.completed || 0} of ${dayDetail?.total || 0} done</h2>
         <div class="day-facts">
@@ -93,7 +93,7 @@ export function renderCalendar(root, state, actions) {
           <div class="week-bars">
             ${(state.stats?.weekly || []).map((week) => `
               <div class="week-bar" title="${dateLabel(week.date)}: ${week.progress}%">
-                <span data-progress-value="${Math.max(4, Math.min(100, week.progress))}" style="height:0"></span>
+                <span data-progress-scale="${Math.max(0.04, Math.min(1, week.progress / 100))}"></span>
                 <small>${dateLabel(week.date, { weekday: 'short' })}</small>
               </div>`).join('')}
           </div>
@@ -102,7 +102,7 @@ export function renderCalendar(root, state, actions) {
           ${completed.length ? completed.map((item) => {
             const task = state.tasks.find((t) => t.title === item.task_title);
             return `<div class="day-item"><span class="day-icon">${taskIcon(task?.art)}</span><span>${escapeHtml(item.task_title)}</span></div>`;
-          }).join('') : '<p class="muted">Nothing logged. Happens.</p>'}
+          }).join('') : `<div class="empty-state"><div class="empty-illustration is-sleeping" aria-hidden="true">${icon('moon', 26)}</div><p class="muted">Nothing logged. Happens.</p></div>`}
         </div>
         ${selected !== state.today ? '<p class="calendar-note">Past totals stay as they were logged.</p>' : ''}
       </aside>

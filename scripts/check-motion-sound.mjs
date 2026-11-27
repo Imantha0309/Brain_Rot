@@ -4,23 +4,53 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const base = 'http://127.0.0.1:3000';
 
 const browser = await chromium.launch({ headless: true });
 const results = [];
 const check = (name, pass, detail = '') => results.push({ name, pass, detail });
 
 async function makePage(options = {}) {
+  const { ambience = null, ...contextOptions } = options;
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
-    ...options,
+    ...contextOptions,
   });
-  await context.addInitScript(() => {
+  await context.addInitScript((choice) => {
     localStorage.setItem('brain-upgrade:v1', JSON.stringify({
       savedAt: Date.now(),
       settings: { name: 'Dilan Perera', theme: 'light', focusMin: 25, shortMin: 5, longMin: 15 },
       tasks: [], day: null, stats: null, notes: [], goals: {}, train: {}, month: {}, queue: [],
     }));
-  });
+    if (choice) {
+      localStorage.setItem('brain-upgrade:sound-enabled', '1');
+      localStorage.setItem('brain-upgrade:sound-sfx', '1');
+      localStorage.setItem('brain-upgrade:sound-ambient', '1');
+      localStorage.setItem('brain-upgrade:focus-ambience', choice);
+    }
+    window.__audioContexts = 0;
+    window.__longTasks = 0;
+    window.__longTaskDetails = [];
+    const Audio = window.AudioContext;
+    if (Audio) {
+      window.AudioContext = class extends Audio {
+        constructor(...args) {
+          super(...args);
+          window.__audioContexts += 1;
+        }
+      };
+    }
+    try {
+      new PerformanceObserver((list) => {
+        list.getEntries().forEach((entry) => {
+          if (entry.duration > 50) {
+            window.__longTasks += 1;
+            window.__longTaskDetails.push({ name: entry.name, duration: Math.round(entry.duration), startTime: Math.round(entry.startTime) });
+          }
+        });
+      }).observe({ entryTypes: ['longtask'] });
+    } catch { /* longtask is optional */ }
+  }, ambience);
   const page = await context.newPage();
   const errors = [];
   const soundRequests = [];
@@ -34,22 +64,37 @@ async function makePage(options = {}) {
   return { context, page, errors, soundRequests };
 }
 
+const SOUND_KEYS = [
+  'hover', 'click', 'nav', 'toggle-on', 'toggle-off', 'tick', 'untick', 'complete',
+  'perfect-day', 'save', 'add', 'delete', 'error', 'timer-start', 'timer-tick', 'timer-end',
+  'break-start', 'modal-open', 'modal-close', 'toast', 'badge', 'streak',
+  'memory-correct', 'memory-wrong',
+];
+
 const sourceRegistry = fs.readFileSync(path.join(root, 'src/config/sounds.js'), 'utf8');
 const servedRegistry = fs.readFileSync(path.join(root, 'public/src/config/sounds.js'), 'utf8');
 check('registry mirror matches src/config', sourceRegistry === servedRegistry);
+check('registry maps all 24 sound keys', SOUND_KEYS.every((key) => new RegExp(`['"]?${key}['"]?:`).test(sourceRegistry)), `${SOUND_KEYS.length} keys`);
+check('alias mapping keeps Round 1 callers', sourceRegistry.includes('timerStart:') && sourceRegistry.includes('timerEnd:'));
+check('asset availability is empty', sourceRegistry.includes('new Set()'));
 
 const registry = await browser.newPage();
-const registryResponse = await registry.request.get('http://127.0.0.1:3000/src/config/sounds.js');
+const registryResponse = await registry.request.get(`${base}/src/config/sounds.js`);
 check('registry is browser-accessible', registryResponse.status() === 200, `status ${registryResponse.status()}`);
-const registryText = await registryResponse.text();
-check('registry maps all sound keys', ['tick', 'complete', 'timerStart', 'timerEnd', 'save'].every((key) => registryText.includes(`${key}:`)));
 await registry.close();
 
 const { context, page, errors, soundRequests } = await makePage();
-await page.goto('http://127.0.0.1:3000/#/home', { waitUntil: 'networkidle' });
+await page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
 await page.waitForSelector('#main .panel');
 
-check('sound toggle is present', await page.locator('[data-action="sound-toggle"]').count() === 1);
+check('single fixed ambient layer', await page.locator('body > .ambient[aria-hidden="true"]').count() === 1);
+check('ambient has 12 rising dots', await page.locator('.ambient__dots span').count() === 12);
+const infiniteAnimations = await page.evaluate(() => document.getAnimations()
+  .filter((animation) => animation.effect?.getTiming().iterations === Infinity).length);
+check('ambient loops stay at 16 or fewer', infiniteAnimations <= 16, String(infiniteAnimations));
+check('no sound before first gesture', await page.evaluate(() => window.__audioContexts === 0));
+check('nav rail speaker is present', await page.locator('.sidebar .nav-sound[data-action="sound-toggle"]').count() === 1);
+check('topbar speaker is present', await page.locator('.topbar .sound-toggle[data-action="sound-toggle"]').count() === 1);
 check('nav indicator is present', await page.locator('.nav-indicator:not([hidden])').count() >= 1);
 
 const homeIndex = await page.locator('.sidebar .nav-indicator').evaluate((node) => node.style.getPropertyValue('--active-index'));
@@ -60,31 +105,86 @@ check('route change animates main', routeAnimated);
 await page.waitForTimeout(300);
 const tableIndex = await page.locator('.sidebar .nav-indicator').evaluate((node) => node.style.getPropertyValue('--active-index'));
 check('nav indicator follows active route', homeIndex === '0' && tableIndex === '1', `${homeIndex} -> ${tableIndex}`);
+check('audio context starts after gesture', await page.evaluate(() => window.__audioContexts > 0));
 
-await page.goto('http://127.0.0.1:3000/#/stats', { waitUntil: 'networkidle' });
+await page.goto(`${base}/#/stats`, { waitUntil: 'networkidle' });
 await page.waitForTimeout(350);
-const barsAnimated = await page.evaluate(() => [...document.querySelectorAll('.chart [data-progress-value]')].every((node) => {
-  const target = `${node.dataset.progressValue}%`;
-  return node.style.height === target;
-}));
-check('progress bars reach their target', barsAnimated);
+const barsAnimated = await page.evaluate(() => {
+  const bars = [...document.querySelectorAll('.chart [data-progress-scale]')];
+  return bars.length > 0 && bars.every((node) => node.style.transform === `scaleY(${node.dataset.progressScale})`);
+});
+check('progress bars use compositor transforms', barsAnimated);
 
-await page.locator('[data-action="sound-toggle"]').click();
-const mutedLabel = await page.locator('[data-action="sound-toggle"]').getAttribute('aria-label');
+const topbarToggle = page.locator('.topbar [data-action="sound-toggle"]');
+await topbarToggle.click();
+const mutedLabel = await topbarToggle.getAttribute('aria-label');
 const storedWhileMuted = await page.evaluate(() => localStorage.getItem('brain-upgrade:sound-enabled'));
 check('toggle switches to unmute label', mutedLabel === 'Unmute sound', mutedLabel);
 check('mute state persists', storedWhileMuted === '0', String(storedWhileMuted));
 check('toggle keeps keyboard focus', await page.evaluate(() => document.activeElement?.dataset?.action === 'sound-toggle'));
+check('rail and topbar controls agree', await page.locator('.sidebar .nav-sound').getAttribute('aria-label') === mutedLabel);
 
-await page.goto('http://127.0.0.1:3000/#/settings', { waitUntil: 'networkidle' });
+await page.goto(`${base}/#/settings`, { waitUntil: 'networkidle' });
 check('settings checkbox reflects mute', !(await page.locator('[name="soundEnabled"]').isChecked()));
-await page.locator('[data-action="sound-toggle"]').click();
-check('toggle restores sound', await page.locator('[data-action="sound-toggle"]').getAttribute('aria-label') === 'Mute sound');
+check('settings mirrors volume and effects', await page.locator('#sound-volume').count() === 1
+  && await page.locator('[name="sfxEnabled"]').count() === 1
+  && await page.locator('[name="ambientEnabled"]').count() === 1
+  && await page.locator('#sound-ambience').count() === 1);
+check('settings mirrors motion preferences', await page.locator('[name="ambientMotion"]').count() === 1
+  && await page.locator('[name="calmFocus"]').count() === 1);
+await topbarToggle.click();
+check('toggle restores sound', await topbarToggle.getAttribute('aria-label') === 'Mute sound');
+
+await page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
+await page.locator('.sidebar .nav-sound').hover();
+await page.mouse.down();
+await page.waitForTimeout(520);
+await page.mouse.up();
+check('long press opens sound popover', await page.locator('#sound-popover').isVisible());
+check('popover opens from keyboard too', await page.evaluate(() => {
+  const button = document.querySelector('.sidebar .nav-sound');
+  button.focus();
+  button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  return document.querySelector('#sound-popover')?.hidden === false;
+}));
+await page.keyboard.press('Escape');
+check('Escape closes popover and restores focus', await page.locator('#sound-popover').isHidden()
+  && await page.evaluate(() => document.activeElement?.classList?.contains('nav-sound')));
+
+const pausedByVisibility = await page.evaluate(() => {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  document.dispatchEvent(new Event('visibilitychange'));
+  const paused = document.querySelector('.ambient').classList.contains('paused')
+    && getComputedStyle(document.querySelector('.ambient__paper'), '::before').animationPlayState === 'paused';
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+  document.dispatchEvent(new Event('visibilitychange'));
+  return paused;
+});
+check('ambient pauses when page is hidden', pausedByVisibility);
+
+const calmState = await page.evaluate(() => {
+  localStorage.removeItem('brain-upgrade:calm-focus');
+  window.dispatchEvent(new CustomEvent('brainupgrade:focus', { detail: { running: true, phase: 'focus' } }));
+  const paused = document.documentElement.classList.contains('motion-paused')
+    && document.querySelector('.ambient').classList.contains('paused')
+    && document.documentElement.dataset.calmFocus === '1';
+  window.dispatchEvent(new CustomEvent('brainupgrade:focus', { detail: { running: false, phase: 'focus' } }));
+  return paused;
+});
+check('calm focus pauses ambient by default', calmState);
+
+await page.evaluate(() => {
+  window.__longTasks = 0;
+  window.__longTaskDetails = [];
+});
+await page.waitForTimeout(1200);
+const ambientLongTasks = await page.evaluate(() => ({ count: window.__longTasks, details: window.__longTaskDetails }));
+check('ambient loops create no long tasks', ambientLongTasks.count === 0, JSON.stringify(ambientLongTasks.details));
 
 for (const width of [1440, 1024, 768, 390]) {
   await page.setViewportSize({ width, height: 900 });
   for (const route of ['home', 'timetable', 'calendar', 'focus', 'train']) {
-    await page.goto(`http://127.0.0.1:3000/#/${route}`, { waitUntil: 'networkidle' });
+    await page.goto(`${base}/#/${route}`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(120);
     const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
     check(`${route} at ${width} has no horizontal overflow`, fits);
@@ -95,12 +195,20 @@ check('no sound asset requests while registry is empty', soundRequests.length ==
 check('no console errors', errors.length === 0, errors.join(' | '));
 await context.close();
 
+const ambienceSession = await makePage({ ambience: 'rain' });
+await ambienceSession.page.goto(`${base}/#/focus`, { waitUntil: 'networkidle' });
+await ambienceSession.page.locator('.sidebar a[href="#/home"]').click();
+await ambienceSession.page.waitForTimeout(300);
+check('equaliser animates while ambience plays', await ambienceSession.page.locator('.sidebar .nav-sound.is-playing .equaliser i').count() === 3);
+check('focus ambience creates no asset request', ambienceSession.soundRequests.length === 0, ambienceSession.soundRequests.join(', '));
+check('no console errors with ambience', ambienceSession.errors.length === 0, ambienceSession.errors.join(' | '));
+await ambienceSession.context.close();
+
 const reduced = await makePage({ reducedMotion: 'reduce' });
-await reduced.page.goto('http://127.0.0.1:3000/#/home', { waitUntil: 'networkidle' });
+await reduced.page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
 const reducedAnimations = await reduced.page.evaluate(() => document.getAnimations().length);
-check('reduced motion skips view animation', reducedAnimations === 0, String(reducedAnimations));
-const reducedTransition = await reduced.page.locator('.sidebar .nav-indicator').evaluate((node) => getComputedStyle(node).transitionDuration);
-check('reduced motion removes nav transition', reducedTransition.split(',').every((value) => Number.parseFloat(value) <= 0.001), reducedTransition);
+check('reduced motion skips all animations', reducedAnimations === 0, String(reducedAnimations));
+check('reduced motion hides ambient layer', await reduced.page.locator('.ambient').isHidden());
 check('no console errors with reduced motion', reduced.errors.length === 0, reduced.errors.join(' | '));
 await reduced.context.close();
 

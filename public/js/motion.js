@@ -2,9 +2,12 @@ import { reducedMotion } from './util.js';
 
 export const MOTION = Object.freeze({
   fast: 150,
-  normal: 200,
-  slow: 250,
+  normal: 220,
+  slow: 420,
+  enter: 420,
   ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  spring: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+  inOut: 'cubic-bezier(0.65, 0, 0.35, 1)',
 });
 
 export function playViewEnter(node) {
@@ -18,33 +21,42 @@ export function playViewEnter(node) {
   );
 }
 
-export function pulse(node, className = 'is-pulsing', duration = 420) {
+export function flashClass(node, className = 'is-active', duration = MOTION.slow) {
   if (!node || reducedMotion()) return;
   node.classList.remove(className);
-  requestAnimationFrame(() => {
-    node.classList.add(className);
-    setTimeout(() => node.classList.remove(className), duration);
-  });
+  void node.offsetWidth;
+  node.classList.add(className);
+  setTimeout(() => node.classList.remove(className), duration);
 }
+
+export const pulse = flashClass;
 
 export function animateProgress(root) {
   if (!root) return;
-  root.querySelectorAll('[data-progress-value]').forEach((node) => {
-    const value = node.dataset.progressValue;
-    if (value == null) return;
-    const property = node.dataset.progressProperty || 'height';
-    const unit = node.dataset.progressUnit ?? '%';
-    const target = `${value}${unit}`;
+  root.querySelectorAll('[data-progress-property="strokeDashoffset"]').forEach((node) => {
+    const target = `${node.dataset.progressValue}${node.dataset.progressUnit ?? ''}`;
+    const start = node.dataset.progressStart ?? target;
     if (reducedMotion()) {
-      node.style[property] = target;
+      node.style.strokeDashoffset = target;
       return;
     }
-    node.style[property] = property === 'height' || property === 'width'
-      ? '0%'
-      : (node.dataset.progressStart || target);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      node.style[property] = target;
-    }));
+    node.style.strokeDashoffset = start;
+    requestAnimationFrame(() => requestAnimationFrame(() => { node.style.strokeDashoffset = target; }));
+  });
+}
+
+export function animateScaleProgress(root) {
+  if (!root) return;
+  root.querySelectorAll('[data-progress-scale]').forEach((node) => {
+    const axis = node.dataset.progressAxis === 'x' ? 'X' : 'Y';
+    const target = `scale${axis}(${node.dataset.progressScale})`;
+    const start = node.dataset.progressStart || `scale${axis}(0)`;
+    if (reducedMotion()) {
+      node.style.transform = target;
+      return;
+    }
+    node.style.transform = start;
+    requestAnimationFrame(() => requestAnimationFrame(() => { node.style.transform = target; }));
   });
 }
 
@@ -64,4 +76,52 @@ export function tweenNumber(node, target, duration = MOTION.normal) {
     if (ratio < 1) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
+}
+
+export function flipDigit(node, className = 'digit-tick', duration = MOTION.fast + 30) {
+  flashClass(node, className, duration);
+}
+
+export function burstConfetti(host = document.body) {
+  if (!host || reducedMotion()) return;
+  const colors = ['#3F7A6E', '#E8C547', '#F4F1EA', '#E4DFD2'];
+  const layer = document.createElement('div');
+  layer.className = 'confetti';
+  layer.setAttribute('aria-hidden', 'true');
+  for (let index = 0; index < 18; index += 1) {
+    const piece = document.createElement('i');
+    piece.style.setProperty('--x', `${4 + Math.random() * 92}%`);
+    piece.style.setProperty('--drift', `${Math.round(-60 + Math.random() * 120)}px`);
+    piece.style.setProperty('--delay', `${(Math.random() * 220).toFixed(0)}ms`);
+    piece.style.setProperty('--size', `${5 + Math.round(Math.random() * 4)}px`);
+    piece.style.setProperty('--color', colors[index % colors.length]);
+    layer.append(piece);
+  }
+  host.append(layer);
+  setTimeout(() => layer.remove(), 2700);
+}
+
+export function initPointerEffects() {
+  if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return;
+  let last = 0;
+  document.addEventListener('pointermove', (event) => {
+    const now = performance.now();
+    if (now - last < 16) return;
+    last = now;
+
+    const card = event.target.closest?.('.panel, .exercise');
+    if (card) {
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty('--mx', `${Math.round(event.clientX - rect.left)}px`);
+      card.style.setProperty('--my', `${Math.round(event.clientY - rect.top)}px`);
+    }
+
+    const art = document.querySelector('.hero-art-wrap');
+    if (art) {
+      const x = (event.clientX / window.innerWidth - 0.5) * 2;
+      const y = (event.clientY / window.innerHeight - 0.5) * 2;
+      art.style.setProperty('--px', `${(x * 8).toFixed(1)}px`);
+      art.style.setProperty('--py', `${(y * 8).toFixed(1)}px`);
+    }
+  }, { passive: true });
 }
