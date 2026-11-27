@@ -86,6 +86,15 @@ export function createSynth(ctx, destination) {
       tone(c, out, { frequency: 660 * o.rate, duration: 0.14, volume: 0.06 * o.volume, detune: o.detune });
       tone(c, out, { frequency: 880 * o.rate, duration: 0.18, volume: 0.05 * o.volume, delay: 0.09, detune: o.detune });
     }),
+    loaded: make((c, out, o) => {
+      [659, 880, 1175].forEach((frequency, index) => {
+        tone(c, out, {
+          frequency: frequency * o.rate, duration: 0.34, volume: 0.026 * o.volume,
+          delay: index * 0.075, detune: o.detune,
+        });
+      });
+      noise(c, out, { duration: 0.3, volume: 0.012 * o.volume, filter: 'highpass', frequency: 3400 * o.rate });
+    }),
     'perfect-day': make((c, out, o) => {
       [523, 659, 784, 1047].forEach((frequency, index) => {
         tone(c, out, {

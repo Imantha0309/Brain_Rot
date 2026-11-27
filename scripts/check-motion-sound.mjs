@@ -66,7 +66,7 @@ async function makePage(options = {}) {
 
 const SOUND_KEYS = [
   'hover', 'click', 'nav', 'toggle-on', 'toggle-off', 'tick', 'untick', 'complete',
-  'perfect-day', 'save', 'add', 'pop', 'delete', 'error', 'timer-start', 'timer-tick', 'timer-end',
+  'perfect-day', 'save', 'add', 'pop', 'loaded', 'delete', 'error', 'timer-start', 'timer-tick', 'timer-end',
   'break-start', 'modal-open', 'modal-close', 'toast', 'badge', 'streak',
   'memory-correct', 'memory-wrong',
 ];
@@ -74,7 +74,7 @@ const SOUND_KEYS = [
 const sourceRegistry = fs.readFileSync(path.join(root, 'src/config/sounds.js'), 'utf8');
 const servedRegistry = fs.readFileSync(path.join(root, 'public/src/config/sounds.js'), 'utf8');
 check('registry mirror matches src/config', sourceRegistry === servedRegistry);
-check('registry maps all 25 sound keys', SOUND_KEYS.every((key) => new RegExp(`['"]?${key}['"]?:`).test(sourceRegistry)), `${SOUND_KEYS.length} keys`);
+check('registry maps all 26 sound keys', SOUND_KEYS.every((key) => new RegExp(`['"]?${key}['"]?:`).test(sourceRegistry)), `${SOUND_KEYS.length} keys`);
 check('alias mapping keeps Round 1 callers', sourceRegistry.includes('timerStart:') && sourceRegistry.includes('timerEnd:'));
 check('asset availability is empty', sourceRegistry.includes('new Set()'));
 

@@ -22,6 +22,8 @@ import { initSoundMixer, openSoundMixer, closeSoundMixer, isSoundMixerOpen } fro
 import { SCENE_SUGGESTIONS } from '/src/config/sounds.js';
 import { SCENES } from './sound/scenes.js';
 import { initBubbles, getBubbleSettings, setBubbleSetting } from './bubbles.js';
+import { initBackgroundMusic } from './background-music.js';
+import { startLoading, finishLoading } from './loading.js';
 
 const state = createState();
 const el = {
@@ -1194,29 +1196,26 @@ async function boot() {
   applyTheme(state);
   initAmbient();
   initBubbles();
+  initBackgroundMusic();
   initInteractionFeedback();
   initSoundMixer();
   initSoundPopover();
   window.addEventListener('brainupgrade:sound', syncSoundUi);
 
+  let dataReady;
   if (state.online) {
-    try {
-      await syncFromServer(state);
-    } catch (error) {
-      friendly(error);
-    }
+    dataReady = syncFromServer(state).catch((error) => { friendly(error); });
   } else {
     toast('Server is away. Today still works from this browser.');
+    dataReady = Promise.resolve();
   }
+  startLoading(dataReady);
 
+  await dataReady;
   if (state.storageError) toast(STORAGE_WARNING);
   if (!state.settings.name) showNameGate();
 
   render();
-  setTimeout(() => {
-    document.body.classList.remove('is-loading');
-    document.body.classList.add('has-loaded');
-  }, 500);
 
   setInterval(updateClock, 1000);
   window.addEventListener('hashchange', () => {
@@ -1252,6 +1251,8 @@ async function boot() {
     state.online = false;
     toast('Server is away. Today still works from this browser.');
   });
+
+  await finishLoading();
 }
 
 boot();

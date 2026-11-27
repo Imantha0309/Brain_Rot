@@ -219,6 +219,14 @@ export function createSoftSynth(context, destination, reverbSend = null) {
     tick,
     untick,
     complete,
+    loaded: make((ctx, out, send, o) => {
+      [523.25, 659.25, 783.99].forEach((frequency, index) => {
+        bell(ctx, out, send, {
+          frequency: frequency * o.pitch, duration: 0.58, volume: 0.026 * o.volume,
+          delay: index * 0.11, rise: 1.01, sendAmount: 0.28,
+        });
+      });
+    }),
     'perfect-day': make((ctx, out, send, o) => {
       [261.63, 329.63, 392, 523.25].forEach((frequency, index) => {
         bell(ctx, out, send, {
