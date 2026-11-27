@@ -121,6 +121,7 @@ function finish() {
   const minutes = minutesFor(currentState);
   const timerWrap = wrap();
   stopTicker();
+  window.dispatchEvent(new CustomEvent('brainupgrade:timer-finish', { detail: { phase: currentState.timer.phase } }));
   flashClass(timerWrap, 'is-complete', 460);
   flashClass(rootEl?.querySelector('.round-count'), 'is-popping');
   ripple();
@@ -217,6 +218,7 @@ export function renderFocus(root, state, actions) {
       <p class="eyebrow">Focus</p>
       <h1>One round at a time.</h1>
       <p>${state.settings.focusMin} minutes of work. Then a break that actually is one.</p>
+      <button class="link-button" type="button" data-action="open-mixer">${icon('headphones', 16)} Soundscape</button>
     </div>
     <div class="page-grid">
       <section class="panel" aria-label="Pomodoro timer">

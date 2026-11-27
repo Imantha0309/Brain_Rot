@@ -61,7 +61,7 @@ results.push({
   check: 'settings mirrors sound and motion controls',
   pass: await page.evaluate(() => [
     '[name="soundEnabled"]', '#sound-volume', '[name="sfxEnabled"]', '[name="ambientEnabled"]',
-    '#sound-ambience', '[name="ambientMotion"]', '[name="calmFocus"]',
+    '#sound-theme', '#ambient-volume', '[data-action="open-mixer"]', '[name="ambientMotion"]', '[name="calmFocus"]',
   ].every((selector) => document.querySelector(selector))),
 });
 

@@ -129,7 +129,9 @@ check('settings checkbox reflects mute', !(await page.locator('[name="soundEnabl
 check('settings mirrors volume and effects', await page.locator('#sound-volume').count() === 1
   && await page.locator('[name="sfxEnabled"]').count() === 1
   && await page.locator('[name="ambientEnabled"]').count() === 1
-  && await page.locator('#sound-ambience').count() === 1);
+  && await page.locator('#sound-theme').count() === 1
+  && await page.locator('#ambient-volume').count() === 1
+  && await page.locator('[data-action="open-mixer"]').count() === 1);
 check('settings mirrors motion preferences', await page.locator('[name="ambientMotion"]').count() === 1
   && await page.locator('[name="calmFocus"]').count() === 1);
 await topbarToggle.click();
@@ -140,15 +142,15 @@ await page.locator('.sidebar .nav-sound').hover();
 await page.mouse.down();
 await page.waitForTimeout(520);
 await page.mouse.up();
-check('long press opens sound popover', await page.locator('#sound-popover').isVisible());
-check('popover opens from keyboard too', await page.evaluate(() => {
+check('long press opens soundscape mixer', await page.locator('#soundscape-mixer').isVisible());
+check('mixer opens from keyboard too', await page.evaluate(() => {
   const button = document.querySelector('.sidebar .nav-sound');
   button.focus();
   button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-  return document.querySelector('#sound-popover')?.hidden === false;
+  return document.querySelector('#soundscape-mixer')?.hidden === false;
 }));
 await page.keyboard.press('Escape');
-check('Escape closes popover and restores focus', await page.locator('#sound-popover').isHidden()
+check('Escape closes mixer and restores focus', await page.locator('#soundscape-mixer').isHidden()
   && await page.evaluate(() => document.activeElement?.classList?.contains('nav-sound')));
 
 const pausedByVisibility = await page.evaluate(() => {
@@ -191,6 +193,120 @@ for (const width of [1440, 1024, 768, 390]) {
   }
 }
 
+const readSoundState = (target) => target.evaluate(async () => (await import('/js/sound-manager.js')).getState());
+
+await page.setViewportSize({ width: 1440, height: 900 });
+await page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
+await page.locator('.sidebar .nav-sound').focus();
+await page.keyboard.press('ArrowDown');
+await page.waitForSelector('#soundscape-mixer:not([hidden])');
+check('mixer lists 13 generated scenes', await page.locator('#soundscape-mixer .scene-button').count() === 13);
+check('mixer explains that nothing is downloaded',
+  (await page.locator('.mixer-note').textContent()).includes('generated in your browser'));
+check('mixer has a polite live region', await page.locator('#soundscape-mixer [aria-live="polite"]').count() === 1);
+check('mixer exposes fade and sleep ranges', await page.evaluate(() => {
+  const fade = document.querySelector('[data-setting="fade"]');
+  const sleep = document.querySelector('[data-setting="sleep"]');
+  return [...fade.options].map((option) => option.value).join() === '1,2,3'
+    && [...sleep.options].map((option) => option.value).join() === '0,15,30,60';
+}));
+check('soft is the default theme', (await readSoundState(page)).theme === 'soft');
+await page.locator('[data-theme="crisp"]').click();
+const crispTheme = (await readSoundState(page)).theme;
+await page.locator('[data-theme="off"]').click();
+const offTheme = (await readSoundState(page)).theme;
+await page.locator('[data-theme="soft"]').click();
+check('sound themes switch without reload', crispTheme === 'crisp' && offTheme === 'off'
+  && (await readSoundState(page)).theme === 'soft' && page.url().endsWith('#/home'));
+check('all 13 scenes start and loop', await page.evaluate(async () => {
+  const sound = await import('/js/sound-manager.js');
+  const ids = ['rain', 'storm', 'forest', 'ocean', 'fireplace', 'cafe', 'crickets',
+    'wind', 'brown', 'pink', 'pad', 'bowls', 'focus-tone'];
+  return ids.every((id) => {
+    sound.setLayers([{ id, volume: 0.5 }]);
+    const state = sound.getState();
+    return state.engine.playing && state.engine.layers.length === 1 && state.engine.layers[0].id === id;
+  });
+}));
+await page.evaluate(async () => { (await import('/js/sound-manager.js')).setLayers([]); });
+
+for (const id of ['rain', 'brown', 'fireplace']) await page.locator(`[data-scene="${id}"]`).click();
+const mixed = await readSoundState(page);
+check('three ambient layers mix', mixed.layers.length === 3
+  && mixed.engine.layers.filter((layer) => layer.playing).length === 3);
+await page.locator('[data-scene="ocean"]').click();
+check('a fourth layer is refused', (await readSoundState(page)).layers.every((layer) => layer.id !== 'ocean'));
+check('scene changes are announced', /playing|already/.test(await page.locator('[data-role="live"]').textContent()));
+await page.locator('[data-scene-volume="rain"]').evaluate((node) => {
+  node.value = '80';
+  node.dispatchEvent(new Event('input', { bubbles: true }));
+});
+check('layer volumes are independent',
+  (await readSoundState(page)).layers.find((layer) => layer.id === 'rain').volume === 0.8);
+
+await page.locator('[data-setting="visualAmbience"]').check();
+check('visual ambience follows the rain scene', await page.evaluate(() => document.documentElement.dataset.visualScene === 'rain'
+  && getComputedStyle(document.querySelector('.ambient__rain')).display === 'block'));
+await page.locator('[data-setting="visualAmbience"]').uncheck();
+check('visual ambience stops with its toggle',
+  await page.evaluate(() => document.documentElement.dataset.visualScene === ''));
+
+await page.locator('[data-theme="soft"]').focus();
+await page.keyboard.press('m');
+const mutedByKeyboard = (await readSoundState(page)).enabled === false;
+await page.keyboard.press('m');
+check('M mutes and restores sound from the mixer',
+  mutedByKeyboard && (await readSoundState(page)).enabled === true);
+await page.evaluate(() => document.querySelector('.mixer-hint').dispatchEvent(
+  new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+check('Space pauses the soundscape', (await readSoundState(page)).layers.length === 0);
+await page.evaluate(() => document.querySelector('.mixer-hint').dispatchEvent(
+  new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+check('Space resumes a default scene', (await readSoundState(page)).layers[0]?.id === 'brown');
+
+await page.locator('[data-setting="sleep"]').selectOption('30');
+check('sleep timer is stored', (await readSoundState(page)).sleepMinutes === 30
+  && await page.evaluate(() => localStorage.getItem('brain-upgrade:ambient-sleep')) === '30');
+await page.locator('[data-setting="sleep"]').selectOption('0');
+
+await page.locator('[data-setting="focusAuto"]').check();
+await page.evaluate(() => window.dispatchEvent(new CustomEvent('brainupgrade:focus', {
+  detail: { running: true, phase: 'focus' },
+})));
+const focusScene = (await readSoundState(page)).layers[0];
+await page.evaluate(() => window.dispatchEvent(new CustomEvent('brainupgrade:focus', {
+  detail: { running: true, phase: 'short' },
+})));
+const breakScene = (await readSoundState(page)).layers[0];
+check('focus auto-scene uses brown then calm pad', focusScene.id === 'brown' && focusScene.volume === 0.25
+  && breakScene.id === 'pad' && breakScene.volume === 0.3);
+await page.locator('[data-setting="focusAuto"]').uncheck();
+await page.keyboard.press('Escape');
+
+await page.locator('.sidebar .nav-sound').focus();
+await page.keyboard.press('ArrowDown');
+await page.locator('[data-theme="crisp"]').click();
+await page.locator('[data-setting="pauseHidden"]').check();
+await page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });
+const persisted = await readSoundState(page);
+check('round 3 settings survive refresh', persisted.theme === 'crisp' && persisted.pauseHidden === true);
+
+await page.goto(`${base}/#/timetable`, { waitUntil: 'networkidle' });
+await page.evaluate(async () => { (await import('/js/sound-manager.js')).setLayers([]); });
+const studyId = await page.evaluate(async () => {
+  const tasks = await (await import('/js/api.js')).get('/tasks');
+  return tasks.find((task) => String(task.category).toLowerCase().includes('study'))?.id;
+});
+await page.locator(`.timeline-row[data-task-id="${studyId}"]`).click();
+check('timetable offers a category scene chip', await page.locator('[data-suggest-scene="brown"]').count() === 1);
+check('scene suggestion does not autoplay', (await readSoundState(page)).layers.length === 0);
+await page.locator('[data-suggest-scene="brown"]').click();
+check('scene suggestion starts only on tap', (await readSoundState(page)).layers[0]?.id === 'brown');
+await page.goto(`${base}/#/focus`, { waitUntil: 'networkidle' });
+await page.locator('#main .page-head [data-action="open-mixer"]').click();
+check('focus opens the soundscape mixer', await page.locator('#soundscape-mixer').isVisible());
+await page.keyboard.press('Escape');
+
 check('no sound asset requests while registry is empty', soundRequests.length === 0, soundRequests.join(', '));
 check('no console errors', errors.length === 0, errors.join(' | '));
 await context.close();
@@ -203,6 +319,36 @@ check('equaliser animates while ambience plays', await ambienceSession.page.loca
 check('focus ambience creates no asset request', ambienceSession.soundRequests.length === 0, ambienceSession.soundRequests.join(', '));
 check('no console errors with ambience', ambienceSession.errors.length === 0, ambienceSession.errors.join(' | '));
 await ambienceSession.context.close();
+
+const sleepSession = await makePage();
+await sleepSession.page.clock.install();
+await sleepSession.page.goto(`${base}/#/home`, { waitUntil: 'domcontentloaded' });
+await sleepSession.page.waitForSelector('#main .panel');
+await sleepSession.page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+await sleepSession.page.locator('.sidebar .nav-sound').focus();
+await sleepSession.page.keyboard.press('ArrowDown');
+await sleepSession.page.locator('[data-scene="rain"]').click();
+await sleepSession.page.locator('[data-setting="sleep"]').selectOption('15');
+const beforeSleep = await readSoundState(sleepSession.page);
+await sleepSession.page.clock.fastForward(15 * 60 * 1000 + 1000);
+await sleepSession.page.evaluate(() => Promise.resolve());
+const afterSleep = await readSoundState(sleepSession.page);
+check('sleep timer fades out and fully stops', beforeSleep.engine.playing && !afterSleep.engine.playing
+  && afterSleep.contextState === 'suspended', `${beforeSleep.engine.playing} -> ${afterSleep.engine.playing} / ${afterSleep.contextState}`);
+check('no console errors with sleep timer', sleepSession.errors.length === 0, sleepSession.errors.join(' | '));
+await sleepSession.context.close();
+
+const eveningSession = await makePage();
+await eveningSession.page.clock.install({ time: new Date('2026-11-27T21:30:00') });
+await eveningSession.page.goto(`${base}/#/home`, { waitUntil: 'domcontentloaded' });
+await eveningSession.page.waitForSelector('#main .panel');
+await eveningSession.page.locator('.sidebar .nav-sound').focus();
+await eveningSession.page.keyboard.press('ArrowDown');
+check('evening preselects fireplace without playing it',
+  await eveningSession.page.locator('[data-scene="fireplace"].is-suggested').count() === 1
+  && (await readSoundState(eveningSession.page)).layers.length === 0);
+check('no console errors with evening preselection', eveningSession.errors.length === 0, eveningSession.errors.join(' | '));
+await eveningSession.context.close();
 
 const reduced = await makePage({ reducedMotion: 'reduce' });
 await reduced.page.goto(`${base}/#/home`, { waitUntil: 'networkidle' });

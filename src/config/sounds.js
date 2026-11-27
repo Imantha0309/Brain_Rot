@@ -40,3 +40,41 @@ export const SOUND_ALIASES = Object.freeze({
   timerStart: 'timer-start',
   timerEnd: 'timer-end',
 });
+
+export const SOUND_THEMES = Object.freeze({
+  soft: 'soft',
+  crisp: 'crisp',
+  off: 'off',
+});
+
+export const SOUND_PREF_DEFAULTS = Object.freeze({
+  enabled: true,
+  theme: SOUND_THEMES.soft,
+  volume: 40,
+  sfx: true,
+  ambient: true,
+  ambientVolume: 35,
+  fade: 2,
+  sleepMinutes: 0,
+  pauseHidden: false,
+  visualAmbience: false,
+  focusAuto: false,
+  focusScene: 'brown',
+  breakScene: 'pad',
+  layers: [],
+});
+
+// Local ambient files are opt-in here. An empty map means every scene is
+// synthesised and the browser never asks public/sounds/ for anything.
+export const AMBIENT_ASSETS = Object.freeze({});
+
+export const SCENE_SUGGESTIONS = Object.freeze({
+  study: 'brown',
+  coding: 'rain',
+  rest: 'ocean',
+  sleep: 'crickets',
+  relax: 'fireplace',
+  memory: 'pink',
+});
+
+export const EVENING_SCENES = Object.freeze(['fireplace', 'crickets']);

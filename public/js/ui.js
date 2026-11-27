@@ -18,6 +18,9 @@ import {
 } from './motion.js';
 import { getAmbientState, initAmbient, setAmbientMotion, setCalmFocus } from './ambient.js';
 import * as sound from './sound-manager.js';
+import { initSoundMixer, openSoundMixer, closeSoundMixer, isSoundMixerOpen } from './sound/mixer.js';
+import { SCENE_SUGGESTIONS } from '/src/config/sounds.js';
+import { SCENES } from './sound/scenes.js';
 
 const state = createState();
 const el = {
@@ -188,40 +191,35 @@ function syncSoundUi() {
     if (currentIcon) currentIcon.outerHTML = icon(current.enabled ? 'volume-2' : 'volume-x', 20);
     if (button.classList.contains('nav-sound')) {
       button.classList.toggle('is-playing', current.playing);
-      button.setAttribute('aria-expanded', String(!document.querySelector('#sound-popover')?.hidden));
+      button.setAttribute('aria-expanded', String(isSoundMixerOpen()));
     }
   });
-  const popover = document.querySelector('#sound-popover');
-  if (popover) {
-    const volume = popover.querySelector('#sound-popover-volume');
-    const value = popover.querySelector('#sound-popover-value');
-    if (volume && document.activeElement !== volume) volume.value = String(current.volume);
-    if (value) value.textContent = `${current.volume}%`;
-    const sfx = popover.querySelector('[name="sfxEnabled"]');
-    const ambient = popover.querySelector('[name="ambientEnabled"]');
-    const choice = popover.querySelector('[name="soundAmbience"]');
-    if (sfx) sfx.checked = current.sfx;
-    if (ambient) ambient.checked = current.ambient;
-    if (choice) choice.value = current.choice;
-  }
   const soundInput = el.main.querySelector('[name="soundEnabled"]');
   if (soundInput && document.activeElement !== soundInput) soundInput.checked = current.enabled;
+  const themeSelect = el.main.querySelector('#sound-theme');
+  if (themeSelect && document.activeElement !== themeSelect) themeSelect.value = current.theme;
   const sfxInput = el.main.querySelector('[name="sfxEnabled"]');
   const ambientInput = el.main.querySelector('[name="ambientEnabled"]');
-  const ambienceSelect = el.main.querySelector('[name="soundAmbience"]');
   const volumeInput = el.main.querySelector('#sound-volume');
   const volumeValue = el.main.querySelector('#sound-volume-value');
+  const ambientVolumeInput = el.main.querySelector('#ambient-volume');
+  const ambientVolumeValue = el.main.querySelector('#ambient-volume-value');
   if (sfxInput) sfxInput.checked = current.sfx;
   if (ambientInput) ambientInput.checked = current.ambient;
-  if (ambienceSelect) ambienceSelect.value = current.choice;
   if (volumeInput && document.activeElement !== volumeInput) volumeInput.value = String(current.volume);
   if (volumeValue) volumeValue.textContent = `${current.volume}%`;
+  if (ambientVolumeInput && document.activeElement !== ambientVolumeInput) ambientVolumeInput.value = String(current.ambientVolume);
+  if (ambientVolumeValue) ambientVolumeValue.textContent = `${current.ambientVolume}%`;
 }
 
-function soundChoiceOptions(selected) {
-  return [
-    ['none', 'Off'], ['rain', 'Soft rain'], ['cafe', 'Café murmur'], ['brown', 'Brown noise'],
-  ].map(([value, label]) => `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`).join('');
+function sceneLabel(id) {
+  return SCENES.find((scene) => scene.id === id)?.label || id;
+}
+
+function suggestedScene(category = '') {
+  const key = String(category).toLowerCase();
+  const match = Object.keys(SCENE_SUGGESTIONS).find((name) => key.includes(name));
+  return match ? SCENE_SUGGESTIONS[match] : '';
 }
 
 function initInteractionFeedback() {
@@ -475,6 +473,7 @@ function renderTimetable(params) {
         ${selected ? `
           <div class="detail-art">${taskArt(selected.art)}</div>
           <p class="detail-meta">${timeLabel(selected.startTime)} · ${durationLabel(selected.durationMin)} · ${escapeHtml(selected.category)}</p>
+          ${suggestedScene(selected.category) ? `<button class="scene-chip" type="button" data-action="suggest-scene" data-suggest-scene="${suggestedScene(selected.category)}">${icon('headphones', 14)} Suggested sound: ${sceneLabel(suggestedScene(selected.category))}</button>` : ''}
           <h2>${escapeHtml(selected.title)}</h2>
           <p class="muted">${escapeHtml(selected.description)}</p>
           <ol class="tips">${(selected.details || []).map((tip) => `<li>${escapeHtml(tip)}</li>`).join('')}</ol>
@@ -600,11 +599,17 @@ function renderSettings() {
         <form class="settings-form" id="settings-form">
           <div class="field"><label for="setting-name">Name</label><input id="setting-name" name="name" maxlength="60" required value="${escapeHtml(s.name || '')}"></div>
           <div class="field"><label for="setting-theme">Theme</label><select id="setting-theme" name="theme"><option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark</option></select></div>
+          <div class="field"><label for="sound-theme">Sound theme</label><select id="sound-theme" name="soundTheme">
+            <option value="soft" ${audio.theme === 'soft' ? 'selected' : ''}>Soft</option>
+            <option value="crisp" ${audio.theme === 'crisp' ? 'selected' : ''}>Crisp</option>
+            <option value="off" ${audio.theme === 'off' ? 'selected' : ''}>Off</option>
+          </select></div>
           <label class="switch-row"><span>Interface sound</span><input type="checkbox" name="soundEnabled" aria-label="Interface sound" ${audio.enabled ? 'checked' : ''}></label>
-          <div class="field sound-field"><label for="sound-volume">Master volume <output id="sound-volume-value">${audio.volume}%</output></label><input id="sound-volume" type="range" min="0" max="100" value="${audio.volume}" aria-label="Master volume"></div>
+          <div class="field sound-field"><label for="sound-volume">Effects volume <output id="sound-volume-value">${audio.volume}%</output></label><input id="sound-volume" type="range" min="0" max="100" value="${audio.volume}" aria-label="Effects volume"></div>
+          <div class="field sound-field"><label for="ambient-volume">Ambient volume <output id="ambient-volume-value">${audio.ambientVolume}%</output></label><input id="ambient-volume" type="range" min="0" max="100" value="${audio.ambientVolume}" aria-label="Ambient volume"></div>
           <label class="switch-row"><span>Sound effects</span><input type="checkbox" name="sfxEnabled" aria-label="Sound effects" ${audio.sfx ? 'checked' : ''}></label>
           <label class="switch-row"><span>Ambient sound</span><input type="checkbox" name="ambientEnabled" aria-label="Ambient sound" ${audio.ambient ? 'checked' : ''}></label>
-          <div class="field"><label for="sound-ambience">Focus ambience</label><select id="sound-ambience" name="soundAmbience">${soundChoiceOptions(audio.choice)}</select></div>
+          <div class="control-row"><button class="pill" type="button" data-action="open-mixer">Open Soundscape</button></div>
           <label class="switch-row"><span>Ambient motion</span><input type="checkbox" name="ambientMotion" aria-label="Ambient motion" ${motionState.enabled ? 'checked' : ''}></label>
           <label class="switch-row"><span>Calm mode while focusing</span><input type="checkbox" name="calmFocus" aria-label="Calm mode while focusing" ${motionState.calm ? 'checked' : ''}></label>
           <label class="switch-row"><span>Task sound</span><input type="checkbox" name="taskSound" aria-label="Task sound" ${s.taskSound ? 'checked' : ''}></label>
@@ -634,6 +639,15 @@ function renderSettings() {
     sound.setVolume(volume.value);
     el.main.querySelector('#sound-volume-value').textContent = `${volume.value}%`;
   });
+  const ambientVolume = el.main.querySelector('#ambient-volume');
+  ambientVolume.addEventListener('input', () => {
+    sound.setAmbientVolume(ambientVolume.value);
+    el.main.querySelector('#ambient-volume-value').textContent = `${ambientVolume.value}%`;
+  });
+  el.main.querySelector('#sound-theme').addEventListener('change', (event) => {
+    sound.setTheme(event.target.value);
+    sound.play('click');
+  });
   el.main.querySelector('[name="soundEnabled"]').addEventListener('change', (event) => {
     if (!event.target.checked) sound.play('toggle-off', { force: true });
     sound.setEnabled(event.target.checked, { silent: true });
@@ -645,10 +659,6 @@ function renderSettings() {
       sound[method](event.target.checked);
       if (event.target.checked) sound.play('toggle-on');
     });
-  });
-  el.main.querySelector('#sound-ambience').addEventListener('change', (event) => {
-    sound.setAmbienceChoice(event.target.value);
-    sound.play('click');
   });
   el.main.querySelector('[name="ambientMotion"]').addEventListener('change', (event) => setAmbientMotion(event.target.checked));
   el.main.querySelector('[name="calmFocus"]').addEventListener('change', (event) => setCalmFocus(event.target.checked));
@@ -747,7 +757,10 @@ function render() {
   renderNav();
   renderTopbar();
   syncSoundUi();
-  if (routeChanged && previousPath) sound.play('nav');
+  if (routeChanged && previousPath) {
+    sound.play('nav');
+    closeSoundMixer();
+  }
 
   switch (path) {
     case '/timetable': renderTimetable(params); break;
@@ -953,7 +966,7 @@ async function handleSubmit(event) {
     sound.setVolume(form.querySelector('#sound-volume').value);
     sound.setSfxEnabled(form.querySelector('[name="sfxEnabled"]').checked);
     sound.setAmbientEnabled(form.querySelector('[name="ambientEnabled"]').checked);
-    sound.setAmbienceChoice(form.querySelector('#sound-ambience').value);
+    sound.setTheme(form.querySelector('#sound-theme').value);
     setAmbientMotion(form.querySelector('[name="ambientMotion"]').checked);
     setCalmFocus(form.querySelector('[name="calmFocus"]').checked);
     await saveSettings(data);
@@ -1093,77 +1106,21 @@ async function handleClick(event) {
       break;
     }
     case 'export': exportBackup(); break;
+    case 'open-mixer': openSoundMixer(trigger); break;
+    case 'suggest-scene': {
+      const id = trigger.dataset.suggestScene;
+      if (id === 'crickets') sound.setSleepMinutes(30);
+      sound.addScene(id, 0.6);
+      toast(`${sceneLabel(id)} playing.`);
+      break;
+    }
     default: break;
   }
 }
 
-function closeSoundPopover(restoreFocus = false) {
-  const popover = document.querySelector('#sound-popover');
-  if (!popover || popover.hidden) return;
-  popover.hidden = true;
-  document.querySelectorAll('.nav-sound').forEach((button) => button.setAttribute('aria-expanded', 'false'));
-  if (restoreFocus) el.sidebar.querySelector('.nav-sound')?.focus();
-}
-
 function openSoundPopover(button) {
-  const popover = ensureSoundPopover();
-  const rect = button.getBoundingClientRect();
-  popover.style.top = `${Math.max(12, Math.min(rect.top, window.innerHeight - 330))}px`;
-  popover.hidden = false;
-  button.setAttribute('aria-expanded', 'true');
-  syncSoundUi();
-  popover.querySelector('input, select')?.focus();
-}
-
-function ensureSoundPopover() {
-  const existing = document.querySelector('#sound-popover');
-  if (existing) return existing;
-  const popover = document.createElement('div');
-  popover.className = 'sound-popover';
-  popover.id = 'sound-popover';
-  popover.setAttribute('role', 'dialog');
-  popover.setAttribute('aria-label', 'Sound controls');
-  popover.hidden = true;
-  const current = sound.getState();
-  popover.innerHTML = `
-    <h2>Sound</h2>
-    <label for="sound-popover-volume">Master volume <output id="sound-popover-value">${current.volume}%</output></label>
-    <input id="sound-popover-volume" type="range" min="0" max="100" value="${current.volume}" aria-label="Master volume">
-    <label><span>Sound effects</span><input type="checkbox" name="sfxEnabled" aria-label="Sound effects" ${current.sfx ? 'checked' : ''}></label>
-    <label><span>Ambient sound</span><input type="checkbox" name="ambientEnabled" aria-label="Ambient sound" ${current.ambient ? 'checked' : ''}></label>
-    <label for="sound-popover-ambience">Focus ambience</label>
-    <select id="sound-popover-ambience" name="soundAmbience" aria-label="Focus ambience">${soundChoiceOptions(current.choice)}</select>`;
-  document.body.append(popover);
-
-  popover.addEventListener('input', (event) => {
-    if (event.target.id === 'sound-popover-volume') {
-      sound.setVolume(event.target.value);
-      popover.querySelector('#sound-popover-value').textContent = `${event.target.value}%`;
-    }
-  });
-  popover.addEventListener('change', (event) => {
-    if (event.target.name === 'sfxEnabled') {
-      if (!event.target.checked) sound.play('toggle-off');
-      sound.setSfxEnabled(event.target.checked);
-      if (event.target.checked) sound.play('toggle-on');
-    } else if (event.target.name === 'ambientEnabled') {
-      sound.setAmbientEnabled(event.target.checked);
-      sound.play('click');
-    } else if (event.target.name === 'soundAmbience') {
-      sound.setAmbienceChoice(event.target.value);
-      sound.play('click');
-    }
-  });
-  document.addEventListener('click', (event) => {
-    if (!popover.hidden && !event.target.closest('#sound-popover, .nav-sound')) closeSoundPopover();
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !popover.hidden) {
-      event.preventDefault();
-      closeSoundPopover(true);
-    }
-  });
-  return popover;
+  longPressOpened = true;
+  openSoundMixer(button);
 }
 
 function initSoundPopover() {
@@ -1176,24 +1133,19 @@ function initSoundPopover() {
     if (!button) return;
     longPressOpened = false;
     clear();
-    longPressTimer = setTimeout(() => {
-      longPressOpened = true;
-      openSoundPopover(button);
-    }, 450);
+    longPressTimer = setTimeout(() => openSoundPopover(button), 450);
   });
   ['pointerup', 'pointercancel', 'pointerleave'].forEach((name) => el.sidebar.addEventListener(name, clear));
   el.sidebar.addEventListener('contextmenu', (event) => {
     const button = event.target.closest('.nav-sound');
     if (!button) return;
     event.preventDefault();
-    longPressOpened = true;
     openSoundPopover(button);
   });
   el.sidebar.addEventListener('keydown', (event) => {
     const button = event.target.closest('.nav-sound');
     if (!button || event.key !== 'ArrowDown') return;
     event.preventDefault();
-    longPressOpened = true;
     openSoundPopover(button);
   });
 }
@@ -1204,6 +1156,7 @@ async function boot() {
   initAmbient();
   initPointerEffects();
   initInteractionFeedback();
+  initSoundMixer();
   initSoundPopover();
   window.addEventListener('brainupgrade:sound', syncSoundUi);
 
