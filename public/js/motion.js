@@ -115,13 +115,5 @@ export function initPointerEffects() {
       card.style.setProperty('--mx', `${Math.round(event.clientX - rect.left)}px`);
       card.style.setProperty('--my', `${Math.round(event.clientY - rect.top)}px`);
     }
-
-    const art = document.querySelector('.hero-art-wrap');
-    if (art) {
-      const x = (event.clientX / window.innerWidth - 0.5) * 2;
-      const y = (event.clientY / window.innerHeight - 0.5) * 2;
-      art.style.setProperty('--px', `${(x * 8).toFixed(1)}px`);
-      art.style.setProperty('--py', `${(y * 8).toFixed(1)}px`);
-    }
   }, { passive: true });
 }
