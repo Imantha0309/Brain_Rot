@@ -1,4 +1,6 @@
 import { icon } from './icons.js';
+import { pulse } from './motion.js';
+import * as sound from './sound-manager.js';
 
 let ticker = null;
 let rootEl = null;
@@ -53,24 +55,6 @@ function draw() {
   });
 }
 
-function beep(enabled) {
-  if (!enabled) return;
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return;
-  const ctx = new AudioCtx();
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = 'sine';
-  osc.frequency.value = 660;
-  gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.02);
-  gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.42);
-  osc.connect(gain).connect(ctx.destination);
-  osc.start();
-  osc.stop(ctx.currentTime + 0.45);
-  osc.onended = () => ctx.close();
-}
-
 function stopTicker() {
   if (ticker) clearInterval(ticker);
   ticker = null;
@@ -92,10 +76,14 @@ function finish() {
   const wasFocus = currentState.timer.phase === 'focus';
   const minutes = minutesFor(currentState);
   stopTicker();
-  beep(wasFocus && currentState.settings.timerSound);
+  pulse(rootEl?.querySelector('.timer-wrap'));
+  if (currentState.settings.timerSound) sound.play('timerEnd');
   if (wasFocus) actionsRef?.onFinished(minutes);
   nextPhase(currentState);
   draw();
+  const dots = rootEl?.querySelectorAll('.session-dot') || [];
+  const filled = currentState.timer.round % 4 || (currentState.timer.round ? 4 : 0);
+  pulse(dots[filled - 1], 'just-filled', 240);
 }
 
 function tick() {
@@ -111,6 +99,7 @@ function start() {
   if (timer.remaining <= 0) timer.remaining = minutesFor(currentState) * 60;
   timer.running = true;
   timer.endAt = Date.now() + timer.remaining * 1000;
+  if (currentState.settings.timerSound) sound.play('timerStart');
   if (ticker) clearInterval(ticker);
   ticker = setInterval(tick, 200);
   draw();

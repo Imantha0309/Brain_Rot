@@ -93,7 +93,7 @@ export function renderCalendar(root, state, actions) {
           <div class="week-bars">
             ${(state.stats?.weekly || []).map((week) => `
               <div class="week-bar" title="${dateLabel(week.date)}: ${week.progress}%">
-                <span style="height:${Math.max(4, Math.min(100, week.progress))}%"></span>
+                <span data-progress-value="${Math.max(4, Math.min(100, week.progress))}" style="height:0"></span>
                 <small>${dateLabel(week.date, { weekday: 'short' })}</small>
               </div>`).join('')}
           </div>

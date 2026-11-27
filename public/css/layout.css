@@ -29,7 +29,23 @@
   z-index: 20;
 }
 
+.nav-links { display: contents; }
+.nav-indicator {
+  position: absolute;
+  left: var(--space-1);
+  top: var(--space-1);
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: #fff;
+  transform: translateY(calc(var(--active-index, 0) * 56px));
+  transition: transform var(--motion-normal) var(--ease-out), opacity var(--motion-fast) var(--ease-out);
+  pointer-events: none;
+  z-index: 0;
+}
 .nav-icon {
+  position: relative;
+  z-index: 1;
   width: 48px;
   height: 48px;
   display: grid;
@@ -39,11 +55,14 @@
   background: transparent;
   color: rgba(255, 255, 255, 0.52);
   text-decoration: none;
-  transition: background 160ms ease, color 160ms ease;
+  transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
 }
-.nav-icon:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
-.nav-icon.active { background: #fff; color: var(--ink); }
+.nav-icon:hover { background: rgba(255, 255, 255, 0.12); color: #fff; transform: translateY(-1px); }
+.nav-icon.active { background: transparent; color: var(--ink); }
+.nav-icon.active:hover { background: transparent; }
 .nav-avatar {
+  position: relative;
+  z-index: 1;
   margin-top: auto;
   width: 48px;
   height: 48px;
@@ -53,6 +72,7 @@
   color: rgba(255, 255, 255, 0.52);
   display: grid;
   place-items: center;
+  transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
 }
 .nav-avatar:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 
@@ -120,6 +140,7 @@
   .app-shell { grid-template-columns: 64px minmax(0, 1fr); }
   .sidebar { width: 56px; }
   .nav-icon, .nav-avatar { width: 44px; height: 44px; }
+  .nav-indicator { width: 44px; height: 44px; transform: translateY(calc(var(--active-index, 0) * 52px)); }
   .hero { grid-column: 1 / 8; }
   .up-next, .today-card { grid-column: 8 / 13; }
   .page-grid, .page-grid--stats, .page-grid--notes { grid-template-columns: 1fr 1fr; }
@@ -162,4 +183,11 @@
   }
   .bottom-nav .nav-icon { width: 44px; height: 44px; }
   .bottom-nav .nav-avatar { margin-top: 0; width: 40px; height: 40px; }
+  .bottom-nav .nav-indicator {
+    top: var(--space-1);
+    left: var(--space-2);
+    width: 44px;
+    height: 44px;
+    transform: translateX(calc(var(--active-index, 0) * 52px));
+  }
 }

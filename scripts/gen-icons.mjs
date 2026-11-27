@@ -9,7 +9,7 @@ const names = [
   'info', 'sparkles', 'sunrise', 'footprints', 'droplets', 'graduation-cap',
   'moon', 'headphones', 'code', 'notebook-pen', 'utensils', 'book-open',
   'dumbbell', 'soup', 'folder-open', 'gamepad-2', 'moon-star', 'music',
-  'sun', 'timer', 'zap',
+  'sun', 'timer', 'zap', 'volume-2', 'volume-x',
 ];
 
 const lines = names.map((name) => {

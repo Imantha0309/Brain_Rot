@@ -65,6 +65,11 @@
   --radius-lg: 32px;
   --radius-md: 22px;
 
+  --motion-fast: 150ms;
+  --motion-normal: 200ms;
+  --motion-slow: 250ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
   --display: 'AntonLocal', Impact, 'Arial Narrow', sans-serif;
   --body: 'InterLocal', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --editorial: 'FrauncesLocal', Georgia, serif;

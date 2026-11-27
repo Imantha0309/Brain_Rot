@@ -26,10 +26,11 @@ const payloadText = (entry) => {
   return typeof payload === 'string' ? payload : String(payload.text || payload.recalled || '');
 };
 
-function status(entry) {
+function status(entry, flash = false) {
+  const className = `status-chip ${entry.passed ? 'done' : 'todo'} ${flash ? 'just-changed' : ''}`;
   return entry.passed
-    ? '<span class="status-chip done">Done today</span>'
-    : '<span class="status-chip todo">Not done</span>';
+    ? `<span class="${className}">Done today</span>`
+    : `<span class="${className}">Not done</span>`;
 }
 
 function bodyFor(exercise, state) {
@@ -58,6 +59,8 @@ function bodyFor(exercise, state) {
 }
 
 export function renderTrain(root, state, actions) {
+  const flashedKind = state.flashTrainId;
+  delete state.flashTrainId;
   if (memoryTimeout) clearTimeout(memoryTimeout);
   let memoryPhase = 'idle';
   let memoryWords = WORDS;
@@ -76,7 +79,7 @@ export function renderTrain(root, state, actions) {
         <p class="eyebrow">Today's training</p>
         <h2 class="section-title">${doneCount} of ${EXERCISES.length} done</h2>
       </div>
-      <div class="summary-progress" aria-hidden="true"><span style="width:${Math.round((doneCount / EXERCISES.length) * 100)}%"></span></div>
+      <div class="summary-progress" aria-hidden="true"><span data-progress-property="width" data-progress-value="${Math.round((doneCount / EXERCISES.length) * 100)}" style="width:0"></span></div>
     </div>
     <div class="exercise-list">
       ${EXERCISES.map((exercise) => {
@@ -86,7 +89,7 @@ export function renderTrain(root, state, actions) {
           <button class="exercise-toggle" type="button" data-exercise="${exercise.id}" aria-expanded="${open}" aria-controls="exercise-${exercise.id}">
             <span class="exercise-number">${exercise.number}</span>
             <span class="exercise-copy"><h2>${exercise.title}</h2><p>${exercise.blurb}</p></span>
-            ${status(entryFor(state, exercise.id))}
+            ${status(entryFor(state, exercise.id), exercise.id === flashedKind)}
             ${icon('chevron-right', 20)}
           </button>
           <div class="exercise-body" id="exercise-${exercise.id}" ${open ? '' : 'hidden'}>${open ? bodyFor(exercise, state) : ''}</div>
