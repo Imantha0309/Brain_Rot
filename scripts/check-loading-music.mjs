@@ -70,7 +70,7 @@ check('MP3 preload requests a byte range', light.musicRequests.length > 0 && lig
 
 let state = await light.page.evaluate(audioState);
 check('one hidden looping music element', state.count === 1 && state.loop === true && state.preload === 'metadata' && state.src === '/assets/background-music.mp3', JSON.stringify(state));
-check('music waits for the first gesture', state.paused === true && state.volume === 0, JSON.stringify(state));
+check('music waits for a gesture when autoplay is blocked', state.paused === true && state.volume === 0, JSON.stringify(state));
 
 await light.page.mouse.click(700, 520);
 await light.page.waitForFunction(() => {
@@ -87,18 +87,46 @@ state = await light.page.evaluate(audioState);
 check('music keeps playing across routes without a new element', state.count === 1 && state.paused === false, JSON.stringify(state));
 
 await light.page.locator('.sidebar .nav-sound').click();
+await light.page.waitForTimeout(600);
+state = await light.page.evaluate(audioState);
+check('master mute leaves music playing', state.paused === false && state.volume > 0.05, JSON.stringify(state));
+
+await light.page.evaluate(() => {
+  window.dispatchEvent(new CustomEvent('brainupgrade:sound', {
+    detail: { enabled: false, engine: { contextState: 'suspended' } },
+  }));
+});
+await light.page.waitForTimeout(600);
+state = await light.page.evaluate(audioState);
+check('sleep-style sound stop leaves music playing', state.paused === false && state.volume > 0.05, JSON.stringify(state));
+
+await light.page.locator('.sidebar .nav-sound').click();
+await light.page.waitForTimeout(200);
+state = await light.page.evaluate(audioState);
+check('unmute keeps the same music bed', state.count === 1 && state.paused === false, JSON.stringify(state));
+
+await light.page.evaluate(() => { window.location.hash = '#/settings'; });
+await light.page.waitForSelector('[data-music-setting="enabled"]');
+const musicSwitch = light.page.locator('[data-music-setting="enabled"]');
+check('settings exposes an enabled music switch', await musicSwitch.count() === 1 && await musicSwitch.isChecked());
+await musicSwitch.uncheck();
 await light.page.waitForFunction(() => {
   const node = document.querySelector('audio.background-music');
   return node && node.paused && node.volume <= 0.01;
 }, null, { timeout: 5000 });
-check('master mute fades out and stops music', true);
+check('music switch stops the bed', true);
+check('music preference is persisted off', await light.page.evaluate(() => localStorage.getItem('brain-upgrade:music') === '0'));
 
-await light.page.locator('.sidebar .nav-sound').click();
+await light.page.reload({ waitUntil: 'domcontentloaded' });
+await light.page.waitForFunction(() => window.__loadedEvents === 1, null, { timeout: 20000 });
+await light.page.waitForSelector('[data-music-setting="enabled"]');
+check('music preference survives reload', await light.page.locator('[data-music-setting="enabled"]').isChecked() === false);
+await light.page.locator('[data-music-setting="enabled"]').check();
 await light.page.waitForFunction(() => {
   const node = document.querySelector('audio.background-music');
   return node && !node.paused && node.volume > 0.05;
 }, null, { timeout: 5000 });
-check('unmute resumes the same music bed', (await light.page.evaluate(audioState)).count === 1);
+check('music switch restarts the bed', true);
 
 for (const width of [360, 768, 1440, 1920]) {
   await light.page.setViewportSize({ width, height: 900 });
@@ -131,6 +159,9 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 check('ready chime exists in both synthesizers', /loaded:/.test(read('public/js/sound/soft-synth.js')) && /loaded:/.test(read('public/js/sound/synth.js')));
 const loaderSource = read('public/js/loading.js');
 check('loader plays the registered ready sound', /readySound:\s*'loaded'/.test(loaderSource) && /sound\.play\(CONFIG\.readySound\)/.test(loaderSource));
+const musicSource = read('public/js/background-music.js');
+check('music uses its own persisted control', /brain-upgrade:music/.test(musicSource) && !/brainupgrade:sound/.test(musicSource));
+check('music tries playback on load', /export function initBackgroundMusic\(\)[\s\S]*?startPlayback\(\)/.test(musicSource));
 
 await browser.close();
 console.log(JSON.stringify(results, null, 2));

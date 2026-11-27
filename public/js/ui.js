@@ -22,7 +22,9 @@ import { initSoundMixer, openSoundMixer, closeSoundMixer, isSoundMixerOpen } fro
 import { SCENE_SUGGESTIONS } from '/src/config/sounds.js';
 import { SCENES } from './sound/scenes.js';
 import { initBubbles, getBubbleSettings, setBubbleSetting } from './bubbles.js';
-import { initBackgroundMusic } from './background-music.js';
+import {
+  initBackgroundMusic, getBackgroundMusicState, setBackgroundMusicEnabled,
+} from './background-music.js';
 import { startLoading, finishLoading } from './loading.js';
 
 const state = createState();
@@ -181,6 +183,11 @@ function renderNav() {
     indicator.hidden = activeIndex < 0;
     if (activeIndex >= 0) indicator.style.setProperty('--active-index', String(activeIndex));
   });
+}
+
+function syncMusicUi() {
+  const input = el.main.querySelector('[data-music-setting="enabled"]');
+  if (input && document.activeElement !== input) input.checked = getBackgroundMusicState().enabled;
 }
 
 function syncSoundUi() {
@@ -592,6 +599,7 @@ function renderSettings() {
   const audio = sound.getState();
   const motionState = getAmbientState();
   const bubbleSettings = getBubbleSettings();
+  const music = getBackgroundMusicState();
   el.main.innerHTML = `
     <div class="page-head">
       <p class="eyebrow">Settings</p>
@@ -625,6 +633,7 @@ function renderSettings() {
       <section class="panel" aria-labelledby="background-heading">
         <p class="eyebrow">Background</p>
         <h2 class="section-title" id="background-heading">Quiet underlay.</h2>
+        <label class="switch-row"><span>Background music</span><input type="checkbox" data-music-setting="enabled" aria-label="Background music" ${music.enabled ? 'checked' : ''}></label>
         <label class="switch-row"><span>Bubbles</span><input type="checkbox" data-bubble-setting="enabled" aria-label="Bubbles" ${bubbleSettings.enabled ? 'checked' : ''}></label>
         <div class="field"><label for="bubble-density">Density</label><select id="bubble-density" data-bubble-setting="density">
           <option value="few" ${bubbleSettings.density === 'few' ? 'selected' : ''}>Few</option>
@@ -683,6 +692,9 @@ function renderSettings() {
   });
   el.main.querySelector('[name="ambientMotion"]').addEventListener('change', (event) => setAmbientMotion(event.target.checked));
   el.main.querySelector('[name="calmFocus"]').addEventListener('change', (event) => setCalmFocus(event.target.checked));
+  el.main.querySelector('[data-music-setting="enabled"]').addEventListener('change', (event) => {
+    setBackgroundMusicEnabled(event.target.checked);
+  });
   el.main.querySelectorAll('[data-bubble-setting]').forEach((control) => {
     control.addEventListener('change', (event) => {
       const input = event.target;
@@ -1201,6 +1213,7 @@ async function boot() {
   initSoundMixer();
   initSoundPopover();
   window.addEventListener('brainupgrade:sound', syncSoundUi);
+  window.addEventListener('brainupgrade:music', syncMusicUi);
 
   let dataReady;
   if (state.online) {
