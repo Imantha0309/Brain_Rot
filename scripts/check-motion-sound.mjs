@@ -66,7 +66,7 @@ async function makePage(options = {}) {
 
 const SOUND_KEYS = [
   'hover', 'click', 'nav', 'toggle-on', 'toggle-off', 'tick', 'untick', 'complete',
-  'perfect-day', 'save', 'add', 'delete', 'error', 'timer-start', 'timer-tick', 'timer-end',
+  'perfect-day', 'save', 'add', 'pop', 'delete', 'error', 'timer-start', 'timer-tick', 'timer-end',
   'break-start', 'modal-open', 'modal-close', 'toast', 'badge', 'streak',
   'memory-correct', 'memory-wrong',
 ];
@@ -74,7 +74,7 @@ const SOUND_KEYS = [
 const sourceRegistry = fs.readFileSync(path.join(root, 'src/config/sounds.js'), 'utf8');
 const servedRegistry = fs.readFileSync(path.join(root, 'public/src/config/sounds.js'), 'utf8');
 check('registry mirror matches src/config', sourceRegistry === servedRegistry);
-check('registry maps all 24 sound keys', SOUND_KEYS.every((key) => new RegExp(`['"]?${key}['"]?:`).test(sourceRegistry)), `${SOUND_KEYS.length} keys`);
+check('registry maps all 25 sound keys', SOUND_KEYS.every((key) => new RegExp(`['"]?${key}['"]?:`).test(sourceRegistry)), `${SOUND_KEYS.length} keys`);
 check('alias mapping keeps Round 1 callers', sourceRegistry.includes('timerStart:') && sourceRegistry.includes('timerEnd:'));
 check('asset availability is empty', sourceRegistry.includes('new Set()'));
 
@@ -90,8 +90,10 @@ await page.waitForSelector('#main .panel');
 check('single fixed ambient layer', await page.locator('body > .ambient[aria-hidden="true"]').count() === 1);
 check('ambient has 12 rising dots', await page.locator('.ambient__dots span').count() === 12);
 const infiniteAnimations = await page.evaluate(() => document.getAnimations()
-  .filter((animation) => animation.effect?.getTiming().iterations === Infinity).length);
-check('ambient loops stay at 16 or fewer', infiniteAnimations <= 16, String(infiniteAnimations));
+  .filter((animation) => animation.effect?.getTiming().iterations === Infinity)
+  .filter((animation) => !animation.effect?.target?.closest?.('.bubbles'))
+  .length);
+check('non-bubble ambient loops stay at 16 or fewer', infiniteAnimations <= 16, String(infiniteAnimations));
 check('no sound before first gesture', await page.evaluate(() => window.__audioContexts === 0));
 check('nav rail speaker is present', await page.locator('.sidebar .nav-sound[data-action="sound-toggle"]').count() === 1);
 check('topbar speaker is present', await page.locator('.topbar .sound-toggle[data-action="sound-toggle"]').count() === 1);

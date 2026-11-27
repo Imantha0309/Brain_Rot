@@ -242,6 +242,12 @@ export function createSoftSynth(context, destination, reverbSend = null) {
         frequency: 400 * o.pitch, endFrequency: 900 * o.pitch, volume: 0.05 * o.volume,
       });
     }),
+    pop: make((ctx, out, send, o) => {
+      tone(ctx, out, send, {
+        frequency: 400 * o.pitch, endFrequency: 800 * o.pitch, glide: 0.07,
+        duration: 0.15, volume: 0.018 * o.volume, attack: 0.004, sendAmount: 0.12,
+      });
+    }),
     delete: make((ctx, out, send, o) => {
       noise(ctx, out, send, {
         duration: 0.22, volume: 0.035 * o.volume, filter: 'bandpass',

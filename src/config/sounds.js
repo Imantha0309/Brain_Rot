@@ -16,6 +16,7 @@ export const SOUND_REGISTRY = Object.freeze({
   'perfect-day': key('perfect-day', 'Perfect day'),
   save: key('save', 'Paper pat'),
   add: key('add', 'Soft pop'),
+  pop: key('pop', 'Water droplet'),
   delete: key('delete', 'Paper crumple'),
   error: key('error', 'Dull knock'),
   'timer-start': key('timer-start', 'Timer start'),

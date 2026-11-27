@@ -10,7 +10,8 @@
     "dev": "node --watch server/index.js",
     "start": "node server/index.js",
     "test": "vitest run",
-    "check:copy": "node scripts/check-copy.mjs"
+    "check:copy": "node scripts/check-copy.mjs",
+    "check:bubbles": "node scripts/check-bubbles.mjs"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",

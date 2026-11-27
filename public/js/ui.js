@@ -21,6 +21,7 @@ import * as sound from './sound-manager.js';
 import { initSoundMixer, openSoundMixer, closeSoundMixer, isSoundMixerOpen } from './sound/mixer.js';
 import { SCENE_SUGGESTIONS } from '/src/config/sounds.js';
 import { SCENES } from './sound/scenes.js';
+import { initBubbles, getBubbleSettings, setBubbleSetting } from './bubbles.js';
 
 const state = createState();
 const el = {
@@ -588,6 +589,7 @@ function renderSettings() {
   const s = state.settings;
   const audio = sound.getState();
   const motionState = getAmbientState();
+  const bubbleSettings = getBubbleSettings();
   el.main.innerHTML = `
     <div class="page-head">
       <p class="eyebrow">Settings</p>
@@ -617,6 +619,23 @@ function renderSettings() {
           <div class="field"><label for="setting-timezone">Time zone</label><input id="setting-timezone" name="timezone" maxlength="80" value="${escapeHtml(s.timezone)}"></div>
           <div><button class="pill pill--accent" type="submit">Save settings</button></div>
         </form>
+      </section>
+      <section class="panel" aria-labelledby="background-heading">
+        <p class="eyebrow">Background</p>
+        <h2 class="section-title" id="background-heading">Quiet underlay.</h2>
+        <label class="switch-row"><span>Bubbles</span><input type="checkbox" data-bubble-setting="enabled" aria-label="Bubbles" ${bubbleSettings.enabled ? 'checked' : ''}></label>
+        <div class="field"><label for="bubble-density">Density</label><select id="bubble-density" data-bubble-setting="density">
+          <option value="few" ${bubbleSettings.density === 'few' ? 'selected' : ''}>Few</option>
+          <option value="normal" ${bubbleSettings.density === 'normal' ? 'selected' : ''}>Normal</option>
+          <option value="many" ${bubbleSettings.density === 'many' ? 'selected' : ''}>Many</option>
+        </select></div>
+        <div class="field"><label for="bubble-speed">Speed</label><select id="bubble-speed" data-bubble-setting="speed">
+          <option value="slow" ${bubbleSettings.speed === 'slow' ? 'selected' : ''}>Slow</option>
+          <option value="calm" ${bubbleSettings.speed === 'calm' ? 'selected' : ''}>Calm</option>
+          <option value="normal" ${bubbleSettings.speed === 'normal' ? 'selected' : ''}>Normal</option>
+        </select></div>
+        <label class="switch-row"><span>Pop bubbles</span><input type="checkbox" data-bubble-setting="pop" aria-label="Pop bubbles" ${bubbleSettings.pop ? 'checked' : ''}></label>
+        <label class="switch-row"><span>Pause while focusing</span><input type="checkbox" data-bubble-setting="pauseFocus" aria-label="Pause bubbles while focusing" ${bubbleSettings.pauseFocus ? 'checked' : ''}></label>
       </section>
       <section class="panel">
         <h2 class="section-title">Backup</h2>
@@ -662,6 +681,13 @@ function renderSettings() {
   });
   el.main.querySelector('[name="ambientMotion"]').addEventListener('change', (event) => setAmbientMotion(event.target.checked));
   el.main.querySelector('[name="calmFocus"]').addEventListener('change', (event) => setCalmFocus(event.target.checked));
+  el.main.querySelectorAll('[data-bubble-setting]').forEach((control) => {
+    control.addEventListener('change', (event) => {
+      const input = event.target;
+      const value = input.type === 'checkbox' ? input.checked : input.value;
+      setBubbleSetting(input.dataset.bubbleSetting, value);
+    });
+  });
 
   el.main.querySelector('#import-file').addEventListener('change', async (event) => {
     const file = event.target.files?.[0];
@@ -852,6 +878,19 @@ async function toggleTask(id) {
   flashTickId = id;
   const completedAfter = done ? (state.day.completed || 0) + 1 : Math.max(0, (state.day.completed || 0) - 1);
   const finishedDay = done && state.day.total > 0 && progressOf(completedAfter, state.day.total) >= 100;
+  if (done) {
+    const tickNode = [...document.querySelectorAll('.timeline-row[data-task-id]')]
+      .find((node) => String(node.dataset.taskId) === String(id))?.querySelector('.tick');
+    const tickRect = tickNode?.getBoundingClientRect();
+    window.dispatchEvent(new CustomEvent('brainupgrade:bubbles', {
+      detail: {
+        type: 'task',
+        x: tickRect ? tickRect.left + tickRect.width / 2 : window.innerWidth / 2,
+        y: tickRect ? tickRect.top + tickRect.height / 2 : window.innerHeight / 2,
+      },
+    }));
+  }
+  if (finishedDay) window.dispatchEvent(new CustomEvent('brainupgrade:bubbles', { detail: { type: 'perfect' } }));
   if (state.settings.taskSound) sound.play(finishedDay ? 'perfect-day' : done ? 'tick' : 'untick');
   if (finishedDay) {
     celebrateProgress = true;
@@ -1154,6 +1193,7 @@ async function boot() {
   loadCache(state);
   applyTheme(state);
   initAmbient();
+  initBubbles();
   initPointerEffects();
   initInteractionFeedback();
   initSoundMixer();

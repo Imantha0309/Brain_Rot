@@ -58,10 +58,12 @@ results.push({ check: 'no dash placeholders', pass: await page.locator('.day-pro
 
 await go('settings');
 results.push({
-  check: 'settings mirrors sound and motion controls',
+  check: 'settings mirrors sound, motion and background controls',
   pass: await page.evaluate(() => [
     '[name="soundEnabled"]', '#sound-volume', '[name="sfxEnabled"]', '[name="ambientEnabled"]',
     '#sound-theme', '#ambient-volume', '[data-action="open-mixer"]', '[name="ambientMotion"]', '[name="calmFocus"]',
+    '[data-bubble-setting="enabled"]', '#bubble-density', '#bubble-speed',
+    '[data-bubble-setting="pop"]', '[data-bubble-setting="pauseFocus"]',
   ].every((selector) => document.querySelector(selector))),
 });
 

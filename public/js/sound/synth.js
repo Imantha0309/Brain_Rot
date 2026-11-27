@@ -6,7 +6,7 @@ function envelope(ctx, gain, at, duration, peak, attack = 0.008) {
 }
 
 function tone(ctx, destination, {
-  frequency, endFrequency, duration, type = 'sine', volume = 0.08, delay = 0, detune = 0,
+  frequency, endFrequency, duration, type = 'sine', volume = 0.08, delay = 0, detune = 0, glide = 0,
 }) {
   const at = ctx.currentTime + delay;
   const oscillator = ctx.createOscillator();
@@ -14,7 +14,7 @@ function tone(ctx, destination, {
   oscillator.type = type;
   oscillator.detune.setValueAtTime(detune, at);
   oscillator.frequency.setValueAtTime(frequency, at);
-  if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, at + duration);
+  if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, at + (glide > 0 ? Math.min(glide, duration) : duration));
   envelope(ctx, gain, at, duration, volume);
   oscillator.connect(gain).connect(destination);
   oscillator.start(at);
@@ -100,6 +100,10 @@ export function createSynth(ctx, destination) {
     }),
     add: make((c, out, o) => tone(c, out, {
       frequency: 520 * o.rate, endFrequency: 760 * o.rate, duration: 0.08, volume: 0.055 * o.volume, detune: o.detune,
+    })),
+    pop: make((c, out, o) => tone(c, out, {
+      frequency: 400 * o.rate, endFrequency: 800 * o.rate, glide: 0.07,
+      duration: 0.15, volume: 0.018 * o.volume, detune: o.detune,
     })),
     delete: make((c, out, o) => noise(c, out, {
       duration: 0.16, volume: 0.05 * o.volume, filter: 'bandpass', frequency: 1200 * o.rate, q: 0.7,
