@@ -117,31 +117,6 @@ body.is-loading:not(.has-loaded) .today-card { --enter-delay: 240ms; }
 .tick:active { transform: scale(.96); }
 .is-key-active { transform: scale(.96) !important; }
 
-.pill--accent { isolation: isolate; }
-.pill--accent::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(100deg, transparent 38%, rgba(255, 255, 255, .42) 50%, transparent 62%);
-  transform: translateX(-120%);
-  pointer-events: none;
-}
-.pill--accent:hover::after,
-.pill--accent:focus-visible::after { animation: button-sweep 500ms var(--ease-out); }
-
-@media (hover: hover) and (pointer: fine) {
-  .panel {
-    background-image: radial-gradient(220px circle at var(--mx, -200px) var(--my, -200px),
-      rgba(63, 122, 110, .07), transparent 62%);
-  }
-  .panel--dark { background-image: radial-gradient(220px circle at var(--mx, -200px) var(--my, -200px), rgba(255, 255, 255, .05), transparent 62%); }
-  .panel--teal { background-image: radial-gradient(220px circle at var(--mx, -200px) var(--my, -200px), rgba(255, 255, 255, .07), transparent 62%); }
-  #main section[aria-label='Daily timeline'],
-  #main aside[aria-label='Selected activity'] { background-image: none; }
-}
-
 .nav-icon[data-nav-icon='home']:hover .icon,
 .nav-icon[data-nav-icon='home']:focus-visible .icon { animation: icon-home 220ms var(--ease-spring); }
 .nav-icon[data-nav-icon='calendar']:hover .icon,
@@ -517,10 +492,6 @@ body.is-loading:not(.has-loaded) .today-card { --enter-delay: 240ms; }
 @keyframes panel-enter {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: translateY(0); }
-}
-@keyframes button-sweep {
-  from { transform: translateX(-120%); }
-  to { transform: translateX(120%); }
 }
 @keyframes icon-home {
   0%, 100% { transform: translateY(0); }

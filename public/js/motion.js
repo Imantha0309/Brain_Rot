@@ -100,20 +100,3 @@ export function burstConfetti(host = document.body) {
   host.append(layer);
   setTimeout(() => layer.remove(), 2700);
 }
-
-export function initPointerEffects() {
-  if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return;
-  let last = 0;
-  document.addEventListener('pointermove', (event) => {
-    const now = performance.now();
-    if (now - last < 16) return;
-    last = now;
-
-    const card = event.target.closest?.('.panel, .exercise');
-    if (card) {
-      const rect = card.getBoundingClientRect();
-      card.style.setProperty('--mx', `${Math.round(event.clientX - rect.left)}px`);
-      card.style.setProperty('--my', `${Math.round(event.clientY - rect.top)}px`);
-    }
-  }, { passive: true });
-}

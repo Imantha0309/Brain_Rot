@@ -14,7 +14,7 @@ import { renderFocus } from './timer.js';
 import { renderTrain } from './train.js';
 import {
   animateProgress, animateScaleProgress, burstConfetti, flashClass, flipDigit,
-  initPointerEffects, playViewEnter, tweenNumber,
+  playViewEnter, tweenNumber,
 } from './motion.js';
 import { getAmbientState, initAmbient, setAmbientMotion, setCalmFocus } from './ambient.js';
 import * as sound from './sound-manager.js';
@@ -1194,7 +1194,6 @@ async function boot() {
   applyTheme(state);
   initAmbient();
   initBubbles();
-  initPointerEffects();
   initInteractionFeedback();
   initSoundMixer();
   initSoundPopover();
