@@ -234,8 +234,8 @@ body.is-loading:not(.has-loaded) .today-card { --enter-delay: 240ms; }
   transform: translate3d(var(--px, 0px), var(--py, 0px), 0);
   transition: transform var(--t-base) var(--ease-out);
 }
-.hero:hover .hero-art-wrap svg,
-.hero-art-wrap:focus-within svg { animation: art-float 1.2s var(--ease-in-out); }
+.hero:hover .hero-art-wrap .hero-figure,
+.hero-art-wrap:focus-within .hero-figure { animation: art-float 1.2s var(--ease-in-out); }
 .clock-seconds { display: inline-block; }
 .clock-seconds.flip { animation: digit-flip 180ms var(--ease-out); }
 .progress-block.is-complete .progress-ring .fill { animation: ring-complete var(--motion-enter) var(--ease-out); }
